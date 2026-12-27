@@ -14,6 +14,8 @@
 //! source: Ctrl+C and Ctrl+X set the selection to the selected icons' URIs
 //! (`Registry::clipboard`); the desktop deletes nothing after a cut, the paster moves the files.
 //! Ctrl+V reads the selection offer and pastes it (`drop.rs`); a cut paste clears the selection.
+//! Each pointer event goes first to the context menu (`menu.rs`), which consumes right presses
+//! and the events of an open menu.
 
 mod machine;
 
@@ -50,7 +52,7 @@ use smithay_client_toolkit::{
 use crate::{State, icon, select::Band};
 use machine::{Core, DndEvent};
 
-const BTN_LEFT: u32 = 0x110;
+pub const BTN_LEFT: u32 = 0x110;
 
 pub struct Dnd {
     manager: DataDeviceManagerState,
@@ -175,7 +177,7 @@ impl State {
 impl State {
     /// A position local to `surface` (the layer surface or an icon or label subsurface) in
     /// layer-surface coordinates.
-    fn layer_pos(&self, surface: &WlSurface, x: f64, y: f64) -> (i32, i32) {
+    pub fn layer_pos(&self, surface: &WlSurface, x: f64, y: f64) -> (i32, i32) {
         let offset = self.icons.iter().find_map(|icon| {
             if &icon.surface == surface {
                 Some(icon.position)
@@ -382,12 +384,8 @@ impl Dnd {
         true
     }
 
-    /// The data device of the keyboard's seat.
-    fn device(&self, keyboard: &WlKeyboard) -> Option<&DataDevice> {
-        let seat = keyboard
-            .data::<KeyboardData<State, ()>>()
-            .map(KeyboardData::seat);
-        self.devices.iter().find(|d| Some(d.data().seat()) == seat)
+    fn device(&self, seat: &WlSeat) -> Option<&DataDevice> {
+        self.devices.iter().find(|d| d.data().seat() == seat)
     }
 }
 
@@ -408,12 +406,12 @@ impl State {
         });
     }
 
-    /// Ctrl+V: reads the selection of the keyboard's seat in the first known clipboard format and
-    /// pastes its entries into the desktop folder; after a cut paste it clears the selection with
-    /// the key press `serial`.
-    pub fn paste(&mut self, keyboard: &WlKeyboard, serial: u32) {
+    /// Ctrl+V or the menu's Paste: reads the selection of `seat` in the first known clipboard
+    /// format and pastes its entries into the desktop folder; after a cut paste it clears the
+    /// selection with `serial`.
+    pub fn paste(&mut self, seat: &WlSeat, serial: u32) {
         let dnd = self.dnd();
-        let Some(device) = dnd.device(keyboard) else {
+        let Some(device) = dnd.device(seat) else {
             eprintln!("paste error no data device");
             return;
         };
@@ -536,7 +534,7 @@ impl SeatHandler for State {
     }
 }
 
-fn pointer_seat(pointer: &WlPointer) -> Option<&WlSeat> {
+pub fn pointer_seat(pointer: &WlPointer) -> Option<&WlSeat> {
     pointer.data::<PointerData<()>>().map(PointerData::seat)
 }
 
@@ -604,6 +602,9 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if self.menu_pointer(pointer, event, qh) {
+                continue;
+            }
             match event.kind {
                 PointerEventKind::Press {
                     button: BTN_LEFT,
@@ -798,16 +799,16 @@ impl Dnd {
         self.source = Some((source, transfer, surface));
     }
 
-    /// Sets the selection of the keyboard's seat; `serial` is the key press serial (wlroots rejects
-    /// a serial it never gave the client).
+    /// Sets the selection of `seat`; `serial` is a key press or button release serial (wlroots
+    /// rejects a serial it never gave the client).
     fn set_clipboard(
         &mut self,
         qh: &QueueHandle<State>,
-        keyboard: &WlKeyboard,
+        seat: &WlSeat,
         serial: u32,
         transfer: Transfer,
     ) {
-        let Some(device) = self.device(keyboard) else {
+        let Some(device) = self.device(seat) else {
             eprintln!("clipboard error no data device");
             return;
         };
@@ -835,12 +836,12 @@ impl Dnd {
 }
 
 impl State {
-    /// Ctrl+C or Ctrl+X: the selected icons' URIs, in icon order, become the selection. With
-    /// nothing selected the current clipboard stays.
+    /// Ctrl+C or Ctrl+X (or the menu's Copy or Cut): the selected icons' URIs, in icon order,
+    /// become the selection. With nothing selected the current clipboard stays.
     pub fn clipboard_set(
         &mut self,
         intent: Intent,
-        keyboard: &WlKeyboard,
+        seat: &WlSeat,
         serial: u32,
         qh: &QueueHandle<State>,
     ) {
@@ -856,7 +857,7 @@ impl State {
             uris,
             intent: Some(intent),
         };
-        self.dnd().set_clipboard(qh, keyboard, serial, transfer);
+        self.dnd().set_clipboard(qh, seat, serial, transfer);
     }
 }
 

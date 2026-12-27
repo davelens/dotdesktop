@@ -3,6 +3,7 @@ mod drop;
 mod icon;
 mod keys;
 mod label;
+mod menu;
 mod open;
 mod platform;
 mod positions;
@@ -50,6 +51,7 @@ use smithay_client_toolkit::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
         },
+        xdg::XdgShell,
     },
     shm::{Shm, ShmHandler, raw::RawPool},
     subcompositor::SubcompositorState,
@@ -115,6 +117,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     if !caps.data_device {
         eprintln!("warning: compositor lacks wl_data_device_manager; drag and drop is off");
+    }
+    if !caps.xdg_shell {
+        eprintln!("warning: compositor lacks xdg_wm_base; the context menu is off");
     }
     if strategy == BackgroundStrategy::FullShm {
         eprintln!(
@@ -217,6 +222,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         true => Some(dnd::Dnd::bind(&globals, &qh, event_loop.handle())?),
         false => None,
     };
+    let xdg_shell = match caps.xdg_shell {
+        true => Some(XdgShell::bind(&globals, &qh)?),
+        false => None,
+    };
 
     let mut state = State {
         registry_state: RegistryState::new(&globals),
@@ -244,6 +253,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         font,
         icons: Vec::new(),
         dnd,
+        xdg_shell,
+        menu: None,
         ctrl: false,
         cursor: None,
         edit: None,
@@ -376,6 +387,10 @@ struct State {
     icons: Vec<icon::DesktopIcon>,
     /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
+    /// `None` when the compositor lacks `xdg_wm_base`: no context menu.
+    xdg_shell: Option<XdgShell>,
+    /// The open context menu.
+    menu: Option<menu::Menu>,
     /// The Control modifier of the focused keyboard.
     ctrl: bool,
     /// The URI of the cursor icon: where arrow keys start.
@@ -680,7 +695,7 @@ impl ProvidesRegistryState for State {
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpSinglePixelBufferManagerV1);
-// Background, icon, highlight, label and edit buffers are never written after creation, so `release` needs no action.
+// Background, icon, highlight, label, edit and menu buffers are never written after creation, so `release` needs no action.
 delegate_noop!(State: ignore WlBuffer);
 delegate_registry!(State);
 smithay_client_toolkit::delegate_dispatch2!(State);

@@ -15,13 +15,14 @@ desk_pid=
 fm1_pid=
 bus_pid=
 band_pid=
+keys_pid=
 drop_pid=
 drag_pid=
 clip_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $band_pid $drop_pid $drag_pid $clip_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
+  for pid in $band_pid $keys_pid $drop_pid $drag_pid $clip_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -232,6 +233,7 @@ for line in \
   "compositor=sway" \
   "capability single_pixel_buffer=yes" \
   "capability viewporter=yes" \
+  "capability xdg_shell=yes" \
   "background=SinglePixel" \
   "keyboard=on_demand" \
   "positions path=$pos_file loaded=0" \
@@ -736,7 +738,7 @@ keys() {
   [[ $status -eq 0 ]] || fail "keys step $n: client exit $status"
   grep -qxF "client keys sent" "$tmp/client-keys$n.log" || fail "keys step $n: no 'client keys sent'"
   for _ in $(seq 100); do
-    sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(key |select |unselect |selected=|open |rename |warning: rename )' || true)
+    sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(key |select |unselect |selected=|open |rename |warning: rename |menu )' || true)
     [[ $(grep -c . <<<"$sel") -ge $count ]] && break
     sleep 0.1
   done
@@ -1433,6 +1435,164 @@ mark=$(wc -l <"$tmp/run.log")
 rm "$tmp/desktop/t2.txt"
 trash_done "trash error"
 echo "smoke: trash error ok"
+
+# Menu: a right press opens the context menu as an xdg_popup. Grid: paste_grid, nothing selected,
+# the desktop has keyboard focus. A menu at (x0, y0) has row i centred at y0 + 15 + 28*i; clicks
+# go to x0 + 60, pixel checks to x0 + 150 (right of the text). Every pasted, trashed and opened
+# entry is in $tmp.
+menu_mark=$(wc -l <"$tmp/run.log")
+m1_uri=file://$tmp/desktop/m1.txt
+m2_uri=file://$tmp/desktop/m2.txt
+icon_items=items=open,cut,copy,rename,trash
+# menu_lines <n>: the menu lines after line <n>.
+menu_lines() {
+  tail -n +$(($1 + 1)) "$tmp/run.log" | sed -n 's/^menu .*$/smoke: run: &/p'
+}
+# menu_shown <step>: the menu after $mark is configured.
+menu_shown() {
+  after "$mark" '^menu configure ' || fail "$1: no 'menu configure'"
+}
+
+keys 19 1 rclick:700:300
+menu_shown "menu desktop escape"
+in_order "$mark" "menu open kind=desktop x=700 y=300 items=paste" "menu configure x=700 y=300 w=160 h=30"
+quiet_after "$mark" '^(select |unselect |selected=)'
+pixels 850 315 ffffff
+menu_lines "$mark"
+keys 20 1 escape
+after "$mark" '^menu close reason=escape$' || fail "menu desktop escape: no 'menu close reason=escape'"
+quiet_after "$mark" '^key action='
+pixels 850 315 000000
+menu_lines "$mark"
+echo "smoke: menu desktop escape ok"
+
+keys 21 3 click:64:606 rclick:700:300
+menu_shown "menu press outside"
+in_order "$mark" "select uri=$one_uri" "selected=1" "menu open kind=desktop x=700 y=300 items=paste" \
+  "menu configure x=700 y=300 w=160 h=30"
+quiet_after "$mark" '^unselect '
+menu_lines "$mark"
+keys 22 1 click:1000:300
+after "$mark" '^menu close reason=press$' || fail "menu press outside: no 'menu close reason=press'"
+quiet_after "$mark" '^(select |unselect |selected=|band )'
+menu_lines "$mark"
+echo "smoke: menu press outside ok"
+
+keys 23 3 ctrl+click:448:166 rclick:448:166
+menu_shown "menu keep selection"
+in_order "$mark" "select uri=$three_uri" "selected=2" "menu open kind=icon x=448 y=166 $icon_items" \
+  "menu configure x=448 y=166 w=160 h=142"
+quiet_after "$mark" '^unselect '
+menu_lines "$mark"
+echo "smoke: menu keep selection ok"
+
+# In the background: when the client exits, its virtual pointer goes and the popup gets a leave.
+mark=$(wc -l <"$tmp/run.log")
+timeout 10 "$client" --keys move:508:237 wait:4000 >"$tmp/client-keys24.log" 2>&1 &
+keys_pid=$!
+after "$mark" '^menu hover item=copy$' || fail "menu hover: no 'menu hover item=copy'"
+pixels 598 237 99c1f1 598 181 ffffff
+if [[ $labels -gt 0 ]] && command -v grim >/dev/null; then
+  # Row 0 text: any byte that is not 0xff.
+  dark=$(grim -g "461,167 88x28" -t ppm - | tail -c $((88 * 28 * 3)) | tr -d '\377' | wc -c)
+  [[ $dark -gt 0 ]] || fail "menu hover: no text in row 0"
+  echo "smoke: menu text bytes=$dark"
+fi
+status=0
+wait "$keys_pid" || status=$?
+keys_pid=
+[[ $status -eq 0 ]] || fail "menu hover: client exit $status"
+grep -qxF "client keys sent" "$tmp/client-keys24.log" || fail "menu hover: no 'client keys sent'"
+menu_lines "$mark"
+echo "smoke: menu hover ok"
+
+keys 25 2 click:508:237
+after "$mark" "^clipboard uri=$three_uri\$" || fail "menu copy: no 'clipboard uri' lines"
+in_order "$mark" "menu activate item=copy" "menu close reason=activate" \
+  "clipboard set intent=copy uris=2" "clipboard uri=$one_uri" "clipboard uri=$three_uri"
+clip_get 6 x-special/gnome-copied-files
+want=(
+  "client clip mimes=x-special/gnome-copied-files,text/uri-list"
+  "client clip mime=x-special/gnome-copied-files data=copy\\n$one_uri\\n$three_uri"
+)
+[[ $clip_out == "$(printf '%s\n' "${want[@]}")" ]] || fail "menu copy: clip client: $clip_out"
+menu_lines "$mark"
+echo "smoke: menu copy ok"
+
+keys 26 1 rclick:448:166
+menu_shown "menu cut"
+logged "$mark" "menu open kind=icon x=448 y=166 $icon_items"
+quiet_after "$mark" '^(select |unselect )'
+keys 27 2 click:508:209
+after "$mark" '^clipboard set intent=cut uris=2$' || fail "menu cut: no 'clipboard set'"
+in_order "$mark" "menu activate item=cut" "menu close reason=activate" "clipboard set intent=cut uris=2"
+menu_lines "$mark"
+echo "smoke: menu cut ok"
+
+keys 28 3 click:448:166 rclick:448:166
+menu_shown "menu open"
+in_order "$mark" "unselect uri=$one_uri" "selected=1" "menu open kind=icon x=448 y=166 $icon_items"
+keys 29 3 click:508:181
+mpid=$(sed -n "s|^open uri=$three_uri mime=text/plain app=smoke-open\.desktop pid=\([0-9]*\)\$|\1|p" <<<"$sel")
+[[ -n $mpid ]] || fail "menu open: no 'open uri=$three_uri' line"
+in_order "$mark" "menu activate item=open" "menu close reason=activate" \
+  "open uri=$three_uri mime=text/plain app=smoke-open.desktop pid=$mpid"
+after "$mark" "^smoke-open argc=1 arg=$tmp/desktop/three\.txt " || fail "menu open: no 'smoke-open' line"
+after "$mark" "^child pid=$mpid exit=0\$" || fail "menu open: no 'child pid=$mpid exit=0'"
+menu_lines "$mark"
+echo "smoke: menu open ok"
+
+if [[ $labels -gt 0 ]]; then
+  keys 30 1 rclick:448:166
+  menu_shown "menu rename"
+  keys 31 3 click:508:265
+  in_order "$mark" "menu activate item=rename" "menu close reason=activate" \
+    "rename start uri=$three_uri text=three.txt caret=9"
+  menu_lines "$mark"
+  keys 32 1 escape
+  after "$mark" "^rename cancel uri=$three_uri\$" || fail "menu rename: no 'rename cancel'"
+  echo "smoke: menu rename ok"
+else
+  echo "smoke: skip menu rename check (fc-match not found)"
+fi
+
+printf m2 >"$tmp/src/m2.txt"
+desktop_add "$tmp/src/m2.txt" 8
+keys 33 4 rclick:64:276
+menu_shown "menu trash"
+in_order "$mark" "unselect uri=$three_uri" "select uri=$m2_uri" "selected=1" \
+  "menu open kind=icon x=64 y=276 $icon_items"
+keys 34 2 click:124:403
+after "$mark" "^trash uri=$m2_uri " || fail "menu trash: no 'trash uri' line"
+in_order "$mark" "menu activate item=trash" "menu close reason=activate" "trash uris=1" \
+  "trash uri=$m2_uri to=file://$trash/files/m2.txt"
+trash_done "menu trash"
+[[ $(cat "$trash/files/m2.txt") == m2 ]] || fail "menu trash: files/m2.txt differs"
+menu_lines "$mark"
+echo "smoke: menu trash ok"
+
+printf m1 >"$tmp/src/m1.txt"
+clip_set menu x-special/gnome-copied-files "cut\\nfile://$tmp/src/m1.txt"
+keys 35 1 rclick:700:300
+menu_shown "menu paste"
+keys 36 2 click:760:315
+after "$mark" '^clipboard offer none$' || fail "menu paste: no 'clipboard offer none'"
+in_order "$mark" "menu activate item=paste" "menu close reason=activate" \
+  "paste mime=x-special/gnome-copied-files" "paste intent=cut uris=1" \
+  "paste move uri=file://$tmp/src/m1.txt to=$m1_uri" "paste clear" "clipboard offer none"
+after "$mark" '^icons=8 ' || fail "menu paste: no 'icons=8'"
+after "$mark" '^positions saved=8$' || fail "menu paste: no 'positions saved=8'"
+[[ $(cat "$tmp/desktop/m1.txt") == m1 && ! -e $tmp/src/m1.txt ]] || fail "menu paste: files differ"
+clip_wait menu
+grep -qxF "client clip cancelled" "$tmp/client-paste-menu.log" || fail "menu paste: no 'client clip cancelled'"
+menu_lines "$mark"
+mark=$(wc -l <"$tmp/run.log")
+rm "$tmp/desktop/m1.txt"
+trash_done "menu paste"
+echo "smoke: menu paste ok"
+! grep -q '^menu close reason=done$' "$tmp/run.log" || fail "menu: a 'menu close reason=done' line"
+tail -n +$((menu_mark + 1)) "$tmp/run.log" | grep -nE '^(keyboard (enter|leave)|menu (open|close))' |
+  sed 's/^/smoke: focus: /'
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"

@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M4d — context menu
+Next: M5 — outputs (the user decides the multi-output behavior first)
 
 ## Ask
 
@@ -149,7 +149,9 @@ Follow-ups (from the [M3e Outcome](desktop-m3e-goal.md#outcome)):
 - The own drop's data goes through the compositor (the desktop reads its own source's pipe), not straight from the running source.
 - The folder highlight goes off and on when the pointer crosses between the layer surface and an icon or label subsurface during a drag: Sway sends a data-device `leave` and `enter`.
 
-### M4 — File operations (open)
+### M4 — File operations (done)
+
+Done 2026-12-28: evidence in the [M4d Outcome](desktop-m4d-goal.md#outcome) (`bin/check` exit 0, `rss_kb` 14548 – 15444 in the debug build over the M4d runs).
 
 Clipboard copy, cut and paste with the GNOME clipboard format, trash, context menu as `xdg_popup`. Accept: `bin/check` exit 0. Slices: M4a, M4b, M4c, M4d (cut in the [M4a brief](desktop-m4a-goal.md#slicing), approved by delegation (user AFK)).
 
@@ -176,6 +178,16 @@ Follow-ups (from the [M4c Outcome](desktop-m4c-goal.md#outcome)):
 - Shift+Delete also trashes (Nautilus 51.2 deletes permanently); no permanent delete.
 - No undo and no dialog after a failed trash: only a `warning: trash …` line on stderr.
 - The trash rename is synchronous in the event loop.
+
+Follow-ups (from the [M4d Outcome](desktop-m4d-goal.md#outcome)):
+
+- No keyboard navigation in the menu: no Up, Down or Enter; every key except Escape does nothing while it is open.
+- No insensitive items: Paste shows with an empty clipboard (`paste none`), Rename… with more than one selected icon (`rename skip selected=<n>`).
+- Fixed look: 160 px wide, 28 px rows, white with black text and a 1 px `#c0bfbc` border; no theme, shadow, rounded corners, separators, icons or other Nautilus items.
+- No hover highlight without `wp_viewporter`.
+- The press that closes the menu is consumed: it does not select, start a band or a drag.
+- The menu reads the font file at each open (as F2) and frees it after the draw.
+- `popup_done` from the compositor is not driven by the smoke test.
 
 ### M5 — Outputs (open)
 
@@ -212,7 +224,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M4a | Clipboard copy and cut: Ctrl+C and Ctrl+X set the selection to the selected URIs as `x-special/gnome-copied-files` and `text/uri-list`; data-control test client | M3e | [brief](desktop-m4a-goal.md) | done |
 | M4b | Paste: Ctrl+V copies, or for `cut` moves, the clipboard's `file://` entries into the desktop folder without overwrite; a cut paste clears the selection | M4a | [brief](desktop-m4b-goal.md) | done |
 | M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | [brief](desktop-m4c-goal.md) | done |
-| M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | — | open |
+| M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | [brief](desktop-m4d-goal.md) | done |
 
 ## Done when
 

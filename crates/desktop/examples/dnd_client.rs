@@ -14,7 +14,8 @@
 //! setup error.
 //! Keys: `dnd_client --keys <step>...` types through a virtual keyboard with a fixed `us` keymap.
 //! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `delete`,
-//! `ctrl+<a-z>`, `ctrl+click:<x>:<y>`, `click:<x>:<y>` and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
+//! `ctrl+<a-z>`, `ctrl+click:<x>:<y>`, `click:<x>:<y>`, `rclick:<x>:<y>` (right click),
+//! `move:<x>:<y>` (motion only), `wait:<ms>` (a pause that keeps the virtual devices) and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
 //! 0 after the steps, 2 on a setup error.
 
 use std::{
@@ -82,6 +83,7 @@ use smithay_client_toolkit::{
 };
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 // evdev key codes (linux/input-event-codes.h).
 const KEY_ESC: u32 = 1;
 const KEY_BACKSPACE: u32 = 14;
@@ -123,8 +125,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|delete|"
         );
         eprintln!(
-            "                          ctrl+<a-z>|ctrl+click:<x>:<y>|click:<x>:<y>|type:<[a-z0-9.]+>>..."
+            "                          ctrl+<a-z>|ctrl+click:<x>:<y>|click:<x>:<y>|rclick:<x>:<y>|"
         );
+        eprintln!("                          move:<x>:<y>|wait:<ms>|type:<[a-z0-9.]+>>...");
         return Ok(ExitCode::from(2));
     };
 
@@ -238,6 +241,12 @@ enum KeyStep {
     CtrlClick(u32, u32),
     /// A left click at this output position.
     Click(u32, u32),
+    /// A right click at this output position.
+    RightClick(u32, u32),
+    /// A motion to this output position.
+    Move(u32, u32),
+    /// A pause of this many milliseconds.
+    Wait(u64),
 }
 
 /// The `us` evdev key code of `c`.
@@ -283,6 +292,17 @@ fn key_step(arg: &str) -> Option<KeyStep> {
             if let Some(rest) = arg.strip_prefix("click:") {
                 let (x, y) = point(rest)?;
                 return Some(KeyStep::Click(x, y));
+            }
+            if let Some(rest) = arg.strip_prefix("rclick:") {
+                let (x, y) = point(rest)?;
+                return Some(KeyStep::RightClick(x, y));
+            }
+            if let Some(ms) = arg.strip_prefix("wait:") {
+                return Some(KeyStep::Wait(ms.parse().ok()?));
+            }
+            if let Some(rest) = arg.strip_prefix("move:") {
+                let (x, y) = point(rest)?;
+                return Some(KeyStep::Move(x, y));
             }
             let (x, y) = point(arg.strip_prefix("ctrl+click:")?)?;
             return Some(KeyStep::CtrlClick(x, y));
@@ -543,14 +563,14 @@ impl Client {
         self.vpointer.frame();
     }
 
-    fn button(&self, state: ButtonState) {
-        self.vpointer.button(self.time(), BTN_LEFT, state);
+    fn button(&self, button: u32, state: ButtonState) {
+        self.vpointer.button(self.time(), button, state);
         self.vpointer.frame();
     }
 
-    fn click(&self) {
-        self.button(ButtonState::Pressed);
-        self.button(ButtonState::Released);
+    fn click(&self, button: u32) {
+        self.button(button, ButtonState::Pressed);
+        self.button(button, ButtonState::Released);
     }
 
     fn start(&mut self) {
@@ -619,8 +639,14 @@ impl Client {
             }
             KeyStep::Click(x, y) => {
                 self.move_to((x, y));
-                self.click();
+                self.click(BTN_LEFT);
             }
+            KeyStep::RightClick(x, y) => {
+                self.move_to((x, y));
+                self.click(BTN_RIGHT);
+            }
+            KeyStep::Move(x, y) => self.move_to((x, y)),
+            KeyStep::Wait(ms) => sleep(Duration::from_millis(ms)),
             KeyStep::Ctrl(code) => {
                 key(KEY_LEFTCTRL, 1);
                 keyboard.modifiers(ctrl, 0, 0, 0);
@@ -637,7 +663,7 @@ impl Client {
                 }
                 sleep(Duration::from_millis(50));
                 self.move_to((x, y));
-                self.click();
+                self.click(BTN_LEFT);
                 if !self.flush() {
                     return false;
                 }
@@ -727,7 +753,7 @@ impl PointerHandler for Client {
                     if self.step == Step::Enter && &event.surface == self.layer.wl_surface() =>
                 {
                     self.step = Step::Press;
-                    self.button(ButtonState::Pressed);
+                    self.button(BTN_LEFT, ButtonState::Pressed);
                 }
                 PointerEventKind::Press { serial, .. } if self.step == Step::Press => {
                     let Mode::Send(actions, _) = self.mode else {
@@ -782,14 +808,14 @@ impl Dispatch<WlCallback, ()> for Client {
                     sleep(Duration::from_millis(hold));
                 }
                 client.step = Step::Released;
-                client.button(ButtonState::Released);
+                client.button(BTN_LEFT, ButtonState::Released);
             }
             Step::SourceSync => {
                 // The new virtual pointer adds the seat's pointer capability; the desktop then
                 // makes a new `wl_pointer`. A press before that arrives at Sway is lost.
                 sleep(Duration::from_millis(50));
                 client.step = Step::PressSync;
-                client.button(ButtonState::Pressed);
+                client.button(BTN_LEFT, ButtonState::Pressed);
                 client.sync();
             }
             Step::ClickSync => {
@@ -798,7 +824,7 @@ impl Dispatch<WlCallback, ()> for Client {
                 };
                 // As before the receive press: the new virtual pointer must reach the desktop first.
                 sleep(Duration::from_millis(50));
-                client.click();
+                client.click(BTN_LEFT);
                 // Flushed so that the gap also passes between the clicks at the compositor.
                 if let Err(e) = client.conn.flush() {
                     eprintln!("client: flush error {e}");
@@ -806,7 +832,7 @@ impl Dispatch<WlCallback, ()> for Client {
                     return;
                 }
                 sleep(Duration::from_millis(gap));
-                client.click();
+                client.click(BTN_LEFT);
                 client.step = Step::ClickedSync;
                 client.sync();
             }
@@ -820,7 +846,7 @@ impl Dispatch<WlCallback, ()> for Client {
                 };
                 // As before the receive press: the new virtual pointer must reach the desktop first.
                 sleep(Duration::from_millis(50));
-                client.button(ButtonState::Pressed);
+                client.button(BTN_LEFT, ButtonState::Pressed);
                 // Flushed so that each motion reaches the desktop in its own frame.
                 for i in 0..=client.points.len() {
                     if i > 0 {
@@ -837,7 +863,7 @@ impl Dispatch<WlCallback, ()> for Client {
                 }
                 println!("client band moved");
                 sleep(Duration::from_millis(hold));
-                client.button(ButtonState::Released);
+                client.button(BTN_LEFT, ButtonState::Released);
                 client.step = Step::BandReleasedSync;
                 client.sync();
             }
@@ -995,7 +1021,7 @@ impl DataDeviceHandler for Client {
             eprintln!("client: no text/uri-list");
             self.exit = Some(1);
         }
-        self.button(ButtonState::Released);
+        self.button(BTN_LEFT, ButtonState::Released);
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}

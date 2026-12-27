@@ -148,6 +148,7 @@ Optional globals, with fallbacks:
 | `wp_fractional_scale_manager_v1` | Sharp icons on fractional scales | Integer scale from `wl_output` |
 | `wp_cursor_shape_manager_v1` | Cursor shapes without a cursor theme | Load the cursor theme with `wayland-cursor` |
 | `zwp_text_input_manager_v3` | IME during rename | Plain keyboard input |
+| `xdg_wm_base` | Context menu (`xdg_popup` with the layer surface as parent) | No context menu, and log a warning |
 
 Keyboard: `zwlr_layer_shell_v1` version 4 or more gives keyboard interactivity `on_demand` (a click on the desktop gives it the keyboard). Older versions run without a keyboard and log a warning: `on_demand` on them is the `invalid_keyboard_interactivity` protocol error (M2c).
 
@@ -240,6 +241,7 @@ crates/
     dnd.rs          Wayland glue (seat, pointers, data device) and the desktop handler
     dnd/machine.rs  dnd core state machine, DndEvent
     drop.rs         desktop handler: drops copy or move into the folder icon under the drop or the desktop folder; drop target highlight
+    menu.rs         context menu: xdg_popup from the layer surface on a right press; a click runs the item's key action
     ...             surfaces, drawing, input, handlers
   fileops/          shared with the future file manager
     transfer.rs     Transfer, Intent, TransferFormat trait, Registry, UriList, GnomeCopiedFiles

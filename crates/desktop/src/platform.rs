@@ -82,6 +82,7 @@ pub struct Capabilities {
     pub cursor_shape: bool,
     pub text_input_v3: bool,
     pub data_device: bool,
+    pub xdg_shell: bool,
 }
 
 impl Capabilities {
@@ -97,11 +98,12 @@ impl Capabilities {
             cursor_shape: has("wp_cursor_shape_manager_v1"),
             text_input_v3: has("zwp_text_input_manager_v3"),
             data_device: has("wl_data_device_manager"),
+            xdg_shell: has("xdg_wm_base"),
         })
     }
 
     /// `(name, value)` per field, in declaration order.
-    pub fn fields(&self) -> [(&'static str, bool); 6] {
+    pub fn fields(&self) -> [(&'static str, bool); 7] {
         [
             ("single_pixel_buffer", self.single_pixel_buffer),
             ("viewporter", self.viewporter),
@@ -109,6 +111,7 @@ impl Capabilities {
             ("cursor_shape", self.cursor_shape),
             ("text_input_v3", self.text_input_v3),
             ("data_device", self.data_device),
+            ("xdg_shell", self.xdg_shell),
         ]
     }
 
@@ -229,13 +232,14 @@ mod tests {
         );
     }
 
-    const OPTIONAL: [&str; 6] = [
+    const OPTIONAL: [&str; 7] = [
         "wp_single_pixel_buffer_manager_v1",
         "wp_viewporter",
         "wp_fractional_scale_manager_v1",
         "wp_cursor_shape_manager_v1",
         "zwp_text_input_manager_v3",
         "wl_data_device_manager",
+        "xdg_wm_base",
     ];
 
     fn caps(drop: &[&str]) -> Result<Capabilities, MissingGlobal> {
@@ -264,6 +268,11 @@ mod tests {
     #[test]
     fn no_data_device_is_not_an_error() {
         assert!(!caps(&["wl_data_device_manager"]).unwrap().data_device);
+    }
+
+    #[test]
+    fn no_xdg_shell_is_not_an_error() {
+        assert!(!caps(&["xdg_wm_base"]).unwrap().xdg_shell);
     }
 
     #[test]

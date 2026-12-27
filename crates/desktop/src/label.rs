@@ -1,8 +1,11 @@
 //! Icon labels: the file name in white with a shadow, wrapped to two lines, drawn with ab_glyph.
+//! Also the context menu pixels (`render_menu`).
 
 use std::{ops::Range, path::PathBuf, process::Command};
 
 use ab_glyph::{Font, FontRef, PxScale, PxScaleFont, ScaleFont, point};
+
+use crate::menu;
 
 /// Label buffer width: the grid cell width.
 pub const WIDTH: u32 = 96;
@@ -55,7 +58,7 @@ pub fn render(font: &FontRef, name: &str) -> Label {
     for (i, line) in lines.iter().enumerate() {
         let x = ((WIDTH as f32 - width(line)) / 2.0).max(0.0).floor();
         let baseline = scaled.ascent() + i as f32 * line_height;
-        draw_line(&scaled, line.chars(), (x, baseline), &mut coverage);
+        draw_line(&scaled, line.chars(), (x, baseline), w, &mut coverage);
     }
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
@@ -93,6 +96,7 @@ pub fn render_edit(font: &FontRef, chars: &[char], caret: usize) -> Label {
             &scaled,
             chars[line.clone()].iter().copied(),
             (pad, baseline),
+            w,
             &mut coverage,
         );
     }
@@ -131,14 +135,14 @@ fn advance(scaled: &PxScaleFont<&FontRef>, chars: impl Iterator<Item = char>) ->
         .sum()
 }
 
-/// Adds the glyph coverage of one line that starts at `(x, baseline)` to `coverage`, `WIDTH` wide.
+/// Adds the glyph coverage of one line that starts at `(x, baseline)` to `coverage`, `w` wide.
 fn draw_line(
     scaled: &PxScaleFont<&FontRef>,
     chars: impl Iterator<Item = char>,
     (mut x, baseline): (f32, f32),
+    w: usize,
     coverage: &mut [f32],
 ) {
-    let w = WIDTH as usize;
     let h = coverage.len() / w;
     let mut prev = None;
     for c in chars {
@@ -161,6 +165,48 @@ fn draw_line(
             }
         });
     }
+}
+
+/// Menu text left edge.
+const MENU_TEXT_X: f32 = 13.0;
+/// Menu border colour #c0bfbc, bytes B, G, R, A.
+const MENU_BORDER: [u8; 4] = [0xbc, 0xbf, 0xc0, 0xff];
+
+/// The context menu: premultiplied ARGB8888, `menu::WIDTH × (2 + ITEM_H * n)`; opaque white with a
+/// 1 px border, one black label per row. `None` font: no text.
+pub fn render_menu(font: Option<&FontRef>, labels: &[&str]) -> Vec<u8> {
+    let (w, h) = (
+        menu::WIDTH as usize,
+        2 + menu::ITEM_H as usize * labels.len(),
+    );
+    let mut coverage = vec![0f32; w * h];
+    if let Some(font) = font {
+        let scaled = font.as_scaled(PxScale::from(SCALE));
+        // descent is negative: the text block is ascent - descent high.
+        let pad = (menu::ITEM_H as f32 - (scaled.ascent() - scaled.descent())) / 2.0;
+        for (i, label) in labels.iter().enumerate() {
+            let baseline = (1 + menu::ITEM_H * i as i32) as f32 + pad + scaled.ascent();
+            draw_line(
+                &scaled,
+                label.chars(),
+                (MENU_TEXT_X, baseline.round()),
+                w,
+                &mut coverage,
+            );
+        }
+    }
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                pixels.extend_from_slice(&MENU_BORDER);
+            } else {
+                let v = (255.0 * (1.0 - coverage[y * w + x])).round() as u8;
+                pixels.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+    }
+    pixels
 }
 
 /// White `text` coverage over a black `shadow`, premultiplied, bytes B, G, R, A.
@@ -234,7 +280,7 @@ fn wrap(chars: &[char], max: f32, width: impl Fn(&[char]) -> f32) -> Vec<Range<u
 
 #[cfg(test)]
 mod tests {
-    use super::{compose, layout, wrap};
+    use super::{compose, layout, render_menu, wrap};
 
     fn lay(text: &str) -> (Vec<String>, bool) {
         layout(text, 90.0, |s| 10.0 * s.chars().count() as f32)
@@ -284,6 +330,19 @@ mod tests {
         assert_eq!(wrap10(&[]), [0..0]);
         let chars: Vec<char> = "ab cd".chars().collect();
         assert_eq!(wrap10(&chars), [0..5]);
+    }
+
+    #[test]
+    fn menu_pixels_without_font() {
+        let pixels = render_menu(None, &["Open", "Cut"]);
+        assert_eq!(pixels.len(), 160 * 58 * 4);
+        let at = |x: usize, y: usize| &pixels[(y * 160 + x) * 4..][..4];
+        for (x, y) in [(0, 0), (159, 57), (80, 0)] {
+            assert_eq!(at(x, y), [0xbc, 0xbf, 0xc0, 0xff], "({x}, {y})");
+        }
+        for (x, y) in [(80, 15), (80, 29)] {
+            assert_eq!(at(x, y), [0xff; 4], "({x}, {y})");
+        }
     }
 
     #[test]

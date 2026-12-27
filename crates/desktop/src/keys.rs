@@ -2,16 +2,17 @@
 //! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all, Ctrl+C and
 //! Ctrl+X copy or cut the selected icons to the clipboard (`dnd.rs`), Ctrl+V pastes the clipboard
 //! into the desktop folder, Delete moves the selected icons to the trash (`drop.rs`), F2 starts a
-//! label edit (`rename.rs`); while it is open, every key goes to the edit only. No key
+//! label edit (`rename.rs`); while it is open, every key goes to the edit only. While the context
+//! menu is open (`menu.rs`), Escape closes it and every other key does nothing. No key
 //! repeat: SCTK repeats only with `get_keyboard_with_repeat` or a `wl_keyboard` version 10
 //! compositor.
 
 use smithay_client_toolkit::{
     reexports::client::{
-        Connection, QueueHandle,
-        protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
+        Connection, Proxy, QueueHandle,
+        protocol::{wl_keyboard::WlKeyboard, wl_seat::WlSeat, wl_surface::WlSurface},
     },
-    seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+    seat::keyboard::{KeyEvent, KeyboardData, KeyboardHandler, Keysym, Modifiers, RawModifiers},
 };
 
 use fileops::Intent;
@@ -38,6 +39,26 @@ pub enum KeyAction {
     Trash,
 }
 
+impl KeyAction {
+    /// The name in `key action=` and `menu` lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyAction::Up => "up",
+            KeyAction::Down => "down",
+            KeyAction::Left => "left",
+            KeyAction::Right => "right",
+            KeyAction::Open => "open",
+            KeyAction::Clear => "clear",
+            KeyAction::SelectAll => "select-all",
+            KeyAction::Rename => "rename",
+            KeyAction::Copy => "copy",
+            KeyAction::Cut => "cut",
+            KeyAction::Paste => "paste",
+            KeyAction::Trash => "trash",
+        }
+    }
+}
+
 /// Keysyms, not keycodes: Ctrl+A follows the layout (on AZERTY the `a` key is evdev `KEY_Q`).
 pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
     match keysym {
@@ -58,13 +79,8 @@ pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
 }
 
 impl State {
-    fn key(
-        &mut self,
-        action: KeyAction,
-        keyboard: &WlKeyboard,
-        serial: u32,
-        qh: &QueueHandle<State>,
-    ) {
+    /// `serial` is the key press serial, or the button release serial of a menu click.
+    pub fn key(&mut self, action: KeyAction, seat: &WlSeat, serial: u32, qh: &QueueHandle<State>) {
         let selected = self.selection();
         let dir = match action {
             KeyAction::Up => Dir::Up,
@@ -87,9 +103,9 @@ impl State {
                 return self.apply_changes(band_changes(&selected, &all), qh);
             }
             KeyAction::Rename => return self.rename_start(qh),
-            KeyAction::Copy => return self.clipboard_set(Intent::Copy, keyboard, serial, qh),
-            KeyAction::Cut => return self.clipboard_set(Intent::Cut, keyboard, serial, qh),
-            KeyAction::Paste => return self.paste(keyboard, serial),
+            KeyAction::Copy => return self.clipboard_set(Intent::Copy, seat, serial, qh),
+            KeyAction::Cut => return self.clipboard_set(Intent::Cut, seat, serial, qh),
+            KeyAction::Paste => return self.paste(seat, serial),
             KeyAction::Trash => return self.trash_selected(),
         };
         let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
@@ -134,6 +150,12 @@ impl KeyboardHandler for State {
         serial: u32,
         event: KeyEvent,
     ) {
+        if self.menu.is_some() {
+            if event.keysym == Keysym::Escape {
+                self.menu_close("escape");
+            }
+            return;
+        }
         if self.edit.is_some() {
             if let Some(action) = edit_action(event.keysym, event.utf8.as_deref(), self.ctrl) {
                 self.rename_key(action, qh);
@@ -143,22 +165,13 @@ impl KeyboardHandler for State {
         let Some(action) = key_action(event.keysym, self.ctrl) else {
             return;
         };
-        let name = match action {
-            KeyAction::Up => "up",
-            KeyAction::Down => "down",
-            KeyAction::Left => "left",
-            KeyAction::Right => "right",
-            KeyAction::Open => "open",
-            KeyAction::Clear => "clear",
-            KeyAction::SelectAll => "select-all",
-            KeyAction::Rename => "rename",
-            KeyAction::Copy => "copy",
-            KeyAction::Cut => "cut",
-            KeyAction::Paste => "paste",
-            KeyAction::Trash => "trash",
-        };
-        println!("key action={name}");
-        self.key(action, keyboard, serial, qh);
+        println!("key action={}", action.name());
+        let data = keyboard.data::<KeyboardData<State, ()>>();
+        let seat = data
+            .expect("SCTK keyboards carry KeyboardData")
+            .seat()
+            .clone();
+        self.key(action, &seat, serial, qh);
     }
 
     fn repeat_key(
@@ -219,5 +232,7 @@ mod tests {
         assert_eq!(key_action(Keysym::v, false), None);
         assert_eq!(key_action(Keysym::Delete, false), Some(KeyAction::Trash));
         assert_eq!(key_action(Keysym::Delete, true), None);
+        assert_eq!(KeyAction::Trash.name(), "trash");
+        assert_eq!(KeyAction::SelectAll.name(), "select-all");
     }
 }
