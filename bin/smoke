@@ -41,6 +41,57 @@ wait_for() {
   return 1
 }
 
+# after <n> <regex>: wait up to 10 s for an extended regex in the run log after line <n>.
+after() {
+  for _ in $(seq 100); do
+    tail -n +$(($1 + 1)) "$tmp/run.log" | grep -qE "$2" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# expect_after <n> <line>...: the grid lines after line <n> of the run log, up to the first
+# 'icons=' line, are the given lines in order; a line that starts with '^' is a regex.
+expect_after() {
+  local n=$1 i
+  shift
+  after "$n" '^icons=' || fail "no 'icons=' line after line $n"
+  mapfile -t actual < <(tail -n +$((n + 1)) "$tmp/run.log" |
+    grep -E '^(watch|icon |icons=|label|move|remove)' | sed '/^icons=/q')
+  [[ ${#actual[@]} -eq $# ]] || fail "lines after line $n: $(printf '%s|' "${actual[@]}")"
+  i=0
+  for want in "$@"; do
+    if [[ $want == ^* ]]; then
+      [[ ${actual[$i]} =~ $want ]] || fail "line '${actual[$i]}' does not match '$want'"
+    else
+      [[ ${actual[$i]} == "$want" ]] || fail "line '${actual[$i]}' is not '$want'"
+    fi
+    i=$((i + 1))
+  done
+}
+
+# pixel <x> <y> <want>: the headless output shows rgb <want> at (x, y) within 20 tries.
+pixel() {
+  local x=$1 y=$2 want=$3 rgb= try
+  for try in $(seq 20); do
+    rgb=$(grim -g "$x,$y 1x1" -t ppm - | tail -c 3 | od -An -tx1 | tr -d ' \n' || true)
+    [[ $rgb == "$want" ]] && break
+    sleep 0.1
+  done
+  [[ $rgb == "$want" ]] || fail "pixel x=$x y=$y rgb=$rgb, want $want"
+  echo "smoke: pixel x=$x y=$y rgb=$rgb"
+  echo "smoke: pixel tries=$try"
+}
+
+# pixels <x> <y> <want>...: pixel for each triple, only when grim is installed.
+pixels() {
+  command -v grim >/dev/null || return 0
+  while [[ $# -gt 0 ]]; do
+    pixel "$1" "$2" "$3"
+    shift 3
+  done
+}
+
 cargo build --quiet
 cargo build --quiet --examples
 bin=target/debug/dotdesktop
@@ -140,22 +191,16 @@ if [[ $labels -gt 0 ]]; then
     [[ ${actual[$i]} =~ ${expected[$i]} ]] || fail "label line '${actual[$i]}' does not match '${expected[$i]}'"
   done
 fi
-sed -n 's/^\(desktop\|font\|icon\|icons=\|label\)/smoke: run: &/p' "$tmp/run.log"
+[[ $(grep -cxF "watch dir=$tmp/desktop" "$tmp/run.log") -eq 1 ]] || fail "no single 'watch dir=$tmp/desktop' line"
+sed -n 's/^\(desktop\|font\|icon\|icons=\|label\|watch\|move\|remove\)/smoke: run: &/p' "$tmp/run.log"
 
 # Pixel check, before the first client covers part of b.txt: icon centres.
 if command -v grim >/dev/null; then
-  for check in "64 56 26a269" "64 166 c01c28" "64 276 26a269" "64 386 3584e4" "64 496 26a269"; do
-    read -r x y want <<<"$check"
-    rgb=
-    for try in $(seq 20); do
-      rgb=$(grim -g "$x,$y 1x1" -t ppm - | tail -c 3 | od -An -tx1 | tr -d ' \n' || true)
-      [[ $rgb == "$want" ]] && break
-      sleep 0.1
-    done
-    [[ $rgb == "$want" ]] || fail "pixel x=$x y=$y rgb=$rgb, want $want"
-    echo "smoke: pixel x=$x y=$y rgb=$rgb"
-    echo "smoke: pixel tries=$try"
-  done
+  pixel 64 56 26a269
+  pixel 64 166 c01c28
+  pixel 64 276 26a269
+  pixel 64 386 3584e4
+  pixel 64 496 26a269
   if [[ $labels -gt 0 ]]; then
     # First line of the b.txt label: white text over the black headless background.
     lit=
@@ -243,6 +288,68 @@ if [[ $labels -gt 0 ]]; then
   sed 's/^/smoke: client: /' "$tmp/client4.log"
 fi
 grep '^dnd ' "$tmp/run.log" | sed 's/^/smoke: run: /'
+
+# Folder changes: the watch syncs the grid. Each touch, mv and rm acts only in $tmp/desktop.
+label_create=()
+label_rename=()
+labels6=0
+labels5=0
+if [[ $labels -gt 0 ]]; then
+  label_create=('^label x=16 y=92 w=96 h=[0-9]+ lines=1 elided=no name=apple\.txt$')
+  label_rename=('^label x=16 y=642 w=96 h=[0-9]+ lines=1 elided=no name=zz\.qqq$')
+  labels6=6
+  labels5=5
+fi
+text_icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg
+# syncs <n> <step>: the number of 'watch entries=' lines after line <n>.
+syncs() {
+  echo "smoke: watch $2 syncs=$(tail -n +$(($1 + 1)) "$tmp/run.log" | grep -c '^watch entries=')"
+}
+
+mark=$(wc -l <"$tmp/run.log")
+first=$mark
+touch "$tmp/desktop/apple.txt"
+expect_after "$mark" \
+  "watch entries=6" \
+  "icon x=32 y=24 size=64 mime=text/plain icon=$text_icon uri=file://$tmp/desktop/apple.txt" \
+  "${label_create[@]}" \
+  "move x=32 y=134 uri=file://$tmp/desktop/b.txt" \
+  "move x=32 y=244 uri=file://$tmp/desktop/Folder" \
+  "move x=32 y=354 uri=$icon_uri" \
+  "move x=32 y=464 uri=file://$tmp/desktop/notes.qqq" \
+  "move x=32 y=574 uri=$long_uri" \
+  "icons=6 rasters=2 labels=$labels6"
+pixels 64 56 26a269 64 166 26a269 64 276 c01c28 64 386 26a269 64 496 3584e4 64 606 26a269
+syncs "$mark" create
+echo "smoke: watch create ok"
+
+mark=$(wc -l <"$tmp/run.log")
+mv "$tmp/desktop/apple.txt" "$tmp/desktop/zz.qqq"
+expect_after "$mark" \
+  "watch entries=6" \
+  "remove uri=file://$tmp/desktop/apple.txt" \
+  "move x=32 y=24 uri=file://$tmp/desktop/b.txt" \
+  "move x=32 y=134 uri=file://$tmp/desktop/Folder" \
+  "move x=32 y=244 uri=$icon_uri" \
+  "move x=32 y=354 uri=file://$tmp/desktop/notes.qqq" \
+  "move x=32 y=464 uri=$long_uri" \
+  "icon x=32 y=574 size=64 mime=application/octet-stream icon=none uri=file://$tmp/desktop/zz.qqq" \
+  "${label_rename[@]}" \
+  "icons=6 rasters=2 labels=$labels6"
+pixels 64 56 26a269 64 166 c01c28 64 276 26a269 64 386 3584e4 64 496 26a269 64 606 3584e4
+syncs "$mark" rename
+echo "smoke: watch rename ok"
+
+mark=$(wc -l <"$tmp/run.log")
+rm "$tmp/desktop/zz.qqq"
+expect_after "$mark" \
+  "watch entries=5" \
+  "remove uri=file://$tmp/desktop/zz.qqq" \
+  "icons=5 rasters=2 labels=$labels5"
+pixels 64 606 000000
+syncs "$mark" delete
+echo "smoke: watch delete ok"
+tail -n +$((first + 1)) "$tmp/run.log" | sed -n 's/^\(watch\|icon\|icons=\|label\|move\|remove\)/smoke: run: &/p'
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"

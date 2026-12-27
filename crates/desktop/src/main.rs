@@ -4,10 +4,17 @@ mod label;
 mod platform;
 mod raster;
 
-use std::{collections::HashMap, error::Error, fs, path::PathBuf, process::ExitCode};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fs,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use calloop::{
-    EventLoop,
+    EventLoop, Interest, Mode, PostAction,
+    generic::Generic,
     signals::{Signal, Signals},
 };
 use platform::{BackgroundStrategy, Capabilities, Compositor, Quirks};
@@ -105,6 +112,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         desktop.display(),
         entries.len()
     );
+    let watch = fileops::Watch::new(&desktop)
+        .inspect(|_| println!("watch dir={}", desktop.display()))
+        .map_err(|e| eprintln!("warning: watch {}: {e}", desktop.display()))
+        .ok();
     let env = |key: &str| std::env::var(key).ok();
     let mime_db = fileops::MimeDb::load(&fileops::data_dirs(env));
     // shortcut: fixed Adwaita theme, read the user's icon theme setting when another theme is needed
@@ -166,7 +177,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         subcompositor,
         file_buffer,
         folder_buffer,
+        desktop,
+        height: 0,
         entries,
+        rasters: HashMap::new(),
         mime_db,
         theme,
         font,
@@ -184,6 +198,31 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         .handle()
         .insert_source(signals, |_, _, state| state.exit = true)
         .map_err(|e| e.error)?;
+    if let Some(watch) = watch {
+        let qh = qh.clone();
+        // shortcut: one full list per wakeup, no debounce; coalesce bursts when large copies into the desktop folder show lag
+        let source = Generic::new(watch, Interest::READ, Mode::Level);
+        event_loop
+            .handle()
+            .insert_source(source, move |_, watch, state| {
+                match watch.drain() {
+                    Err(e) => {
+                        eprintln!("warning: watch: {e}");
+                        return Ok(PostAction::Remove);
+                    }
+                    Ok(0) => {}
+                    Ok(_) => {
+                        let entries = fileops::list(&state.desktop).unwrap_or_else(|e| {
+                            eprintln!("warning: desktop folder {}: {e}", state.desktop.display());
+                            Vec::new()
+                        });
+                        state.update(entries, &qh);
+                    }
+                }
+                Ok(PostAction::Continue)
+            })
+            .map_err(|e| e.error)?;
+    }
     while !state.exit {
         event_loop.dispatch(None, &mut state)?;
     }
@@ -240,8 +279,14 @@ struct State {
     /// Placeholder rasters, one per kind, for entries without a theme icon.
     file_buffer: WlBuffer,
     folder_buffer: WlBuffer,
+    desktop: PathBuf,
+    /// Output height of the first configure: the grid height.
+    height: u32,
     /// Desktop folder entries, turned into `icons` at the first configure.
     entries: Vec<fileops::Entry>,
+    /// One icon lookup and one raster per MIME type, shared by its icons.
+    /// shortcut: rasters stay cached after their last icon is removed; free them when many MIME types come and go
+    rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)>,
     mime_db: fileops::MimeDb,
     theme: fileops::IconTheme,
     /// Label font file, read only while labels are drawn.
@@ -252,6 +297,121 @@ struct State {
     configured: bool,
     probe: bool,
     exit: bool,
+}
+
+impl State {
+    /// A new list of the desktop folder; before the first configure it only replaces `entries`.
+    fn update(&mut self, entries: Vec<fileops::Entry>, qh: &QueueHandle<Self>) {
+        if !self.configured {
+            self.entries = entries;
+            return;
+        }
+        println!("watch entries={}", entries.len());
+        self.sync(entries, qh);
+        // Sync mode: new icons, positions and removals apply with this commit.
+        self.layer.commit();
+    }
+
+    /// Makes `icons` match `entries`: icons of equal entries stay, others are removed or made.
+    fn sync(&mut self, entries: Vec<fileops::Entry>, qh: &QueueHandle<Self>) {
+        let wanted: HashSet<&fileops::Entry> = entries.iter().collect();
+        let mut kept = HashMap::new();
+        for icon in std::mem::take(&mut self.icons) {
+            if wanted.contains(&icon.entry) {
+                kept.insert(icon.entry.clone(), icon);
+            } else {
+                println!("remove uri={}", icon.uri);
+                icon.destroy();
+            }
+        }
+        // Font bytes live only until the new labels are drawn.
+        let font_data = match entries.len() > kept.len() {
+            true => self.font.clone().and_then(|path| match fs::read(&path) {
+                Ok(data) => Some((path, data)),
+                Err(e) => {
+                    eprintln!("warning: font {}: {e}", path.display());
+                    None
+                }
+            }),
+            false => None,
+        };
+        let font = font_data.as_ref().and_then(|(path, data)| {
+            ab_glyph::FontRef::try_from_slice(data)
+                .map_err(|e| eprintln!("warning: font {}: {e}", path.display()))
+                .ok()
+        });
+        let surface = self.layer.wl_surface();
+        for (i, entry) in entries.into_iter().enumerate() {
+            let (x, y) = icon::grid_position(i, self.height);
+            if let Some(mut icon) = kept.remove(&entry) {
+                if icon.position != (x, y) {
+                    icon.set_position((x, y));
+                    println!("move x={x} y={y} uri={}", icon.uri);
+                }
+                self.icons.push(icon);
+                continue;
+            }
+            let mime = self.mime_db.mime_type(&entry.name, entry.kind);
+            let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
+                let path = self
+                    .theme
+                    .lookup(&self.mime_db.icon_names(mime), icon::SIZE);
+                let buffer = path
+                    .as_deref()
+                    .and_then(|p| raster::load(p, icon::SIZE))
+                    .map(|pixels| {
+                        let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
+                        shm_buffer(&self.shm, icon::SIZE, icon::SIZE, fill, qh)
+                            .expect("create icon wl_shm buffer")
+                    });
+                (path, buffer)
+            });
+            let buffer = buffer.as_ref().unwrap_or(match entry.kind {
+                fileops::Kind::File => &self.file_buffer,
+                fileops::Kind::Folder => &self.folder_buffer,
+            });
+            let path = path
+                .as_ref()
+                .map_or("none".into(), |p| p.display().to_string());
+            let uri = fileops::file_uri(&entry.path);
+            println!(
+                "icon x={x} y={y} size={} mime={mime} icon={path} uri={uri}",
+                icon::SIZE
+            );
+            let label = font.as_ref().map(|font| {
+                let label = label::render(font, &entry.name);
+                let (lx, ly) = (x + icon::LABEL_OFFSET.0, y + icon::LABEL_OFFSET.1);
+                println!(
+                    "label x={lx} y={ly} w={} h={} lines={} elided={} name={}",
+                    label::WIDTH,
+                    label.height,
+                    label.lines,
+                    if label.elided { "yes" } else { "no" },
+                    entry.name
+                );
+                let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
+                shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
+                    .expect("create label wl_shm buffer")
+            });
+            self.icons.push(icon::DesktopIcon::new(
+                &self.subcompositor,
+                surface,
+                entry,
+                (x, y),
+                buffer,
+                label,
+                uri,
+                qh,
+            ));
+        }
+        let made = self.rasters.values().filter(|(_, b)| b.is_some()).count();
+        let labels = self
+            .icons
+            .iter()
+            .filter(|icon| icon.label.is_some())
+            .count();
+        println!("icons={} rasters={made} labels={labels}", self.icons.len());
+    }
 }
 
 impl LayerShellHandler for State {
@@ -282,84 +442,10 @@ impl LayerShellHandler for State {
         surface.attach(self.buffer.as_ref(), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         if !self.configured {
-            // One icon lookup and one raster per MIME type, shared by its icons.
-            let mut rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)> = HashMap::new();
-            // Font bytes live only until the labels are drawn.
-            let font_data = self.font.clone().and_then(|path| match fs::read(&path) {
-                Ok(data) => Some((path, data)),
-                Err(e) => {
-                    eprintln!("warning: font {}: {e}", path.display());
-                    None
-                }
-            });
-            let font = font_data.as_ref().and_then(|(path, data)| {
-                ab_glyph::FontRef::try_from_slice(data)
-                    .map_err(|e| eprintln!("warning: font {}: {e}", path.display()))
-                    .ok()
-            });
-            let mut labels = 0;
             // shortcut: layout from the first configure, re-lay out on output changes in M5
-            self.icons = std::mem::take(&mut self.entries)
-                .into_iter()
-                .enumerate()
-                .map(|(i, entry)| {
-                    let (x, y) = icon::grid_position(i, h);
-                    let mime = self.mime_db.mime_type(&entry.name, entry.kind);
-                    let (path, buffer) = rasters.entry(mime.to_string()).or_insert_with(|| {
-                        let path = self
-                            .theme
-                            .lookup(&self.mime_db.icon_names(mime), icon::SIZE);
-                        let buffer = path
-                            .as_deref()
-                            .and_then(|p| raster::load(p, icon::SIZE))
-                            .map(|pixels| {
-                                let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-                                shm_buffer(&self.shm, icon::SIZE, icon::SIZE, fill, qh)
-                                    .expect("create icon wl_shm buffer")
-                            });
-                        (path, buffer)
-                    });
-                    let buffer = buffer.as_ref().unwrap_or(match entry.kind {
-                        fileops::Kind::File => &self.file_buffer,
-                        fileops::Kind::Folder => &self.folder_buffer,
-                    });
-                    let path = path
-                        .as_ref()
-                        .map_or("none".into(), |p| p.display().to_string());
-                    let uri = fileops::file_uri(&entry.path);
-                    println!(
-                        "icon x={x} y={y} size={} mime={mime} icon={path} uri={uri}",
-                        icon::SIZE
-                    );
-                    let label = font.as_ref().map(|font| {
-                        let label = label::render(font, &entry.name);
-                        let (lx, ly) = (x + icon::LABEL_OFFSET.0, y + icon::LABEL_OFFSET.1);
-                        println!(
-                            "label x={lx} y={ly} w={} h={} lines={} elided={} name={}",
-                            label::WIDTH,
-                            label.height,
-                            label.lines,
-                            if label.elided { "yes" } else { "no" },
-                            entry.name
-                        );
-                        labels += 1;
-                        let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
-                        shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
-                            .expect("create label wl_shm buffer")
-                    });
-                    icon::DesktopIcon::new(
-                        &self.subcompositor,
-                        surface,
-                        (x, y),
-                        buffer,
-                        label,
-                        uri,
-                        qh,
-                    )
-                })
-                .collect();
-            let made = rasters.values().filter(|(_, b)| b.is_some()).count();
-            println!("icons={} rasters={made} labels={labels}", self.icons.len());
+            self.height = h;
+            let entries = std::mem::take(&mut self.entries);
+            self.sync(entries, qh);
         }
         self.layer.commit();
 

@@ -23,7 +23,7 @@ A desktop icon layer for Wayland:
 | SVG icons | `resvg` |
 | PNG and other images | `image` (only the needed format features) |
 | Text layout | `ab_glyph` (glyph drawing; own line breaking) |
-| Folder watching | `notify` (inotify) |
+| Folder watching | `rustix` (`fs::inotify`, in the event loop) |
 
 Rust builds for glibc and musl. Verify each crate before you add it (see `project-conventions`).
 

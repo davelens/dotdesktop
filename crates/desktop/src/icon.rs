@@ -21,20 +21,23 @@ const ICON_Y: i32 = 8;
 pub const LABEL_OFFSET: (i32, i32) = (-ICON_X, SIZE as i32 + 4);
 
 pub struct DesktopIcon {
+    pub entry: fileops::Entry,
+    pub position: (i32, i32),
     pub surface: WlSurface,
-    _subsurface: WlSubsurface,
+    subsurface: WlSubsurface,
     /// Label surface, a child of `surface`.
     pub label: Option<WlSurface>,
-    /// Kept for M1d, which destroys them with the icon.
-    _label_parts: Option<(WlSubsurface, WlBuffer)>,
+    label_parts: Option<(WlSubsurface, WlBuffer)>,
     pub uri: String,
 }
 
 impl DesktopIcon {
     /// `buffer` is shared by all icons of one kind; `label` belongs to this icon.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         subcompositor: &SubcompositorState,
         parent: &WlSurface,
+        entry: fileops::Entry,
         (x, y): (i32, i32),
         buffer: &WlBuffer,
         label: Option<WlBuffer>,
@@ -58,12 +61,31 @@ impl DesktopIcon {
         surface.commit();
         let (label, label_parts) = label.unzip();
         DesktopIcon {
+            entry,
+            position: (x, y),
             surface,
-            _subsurface: subsurface,
+            subsurface,
             label,
-            _label_parts: label_parts,
+            label_parts,
             uri,
         }
+    }
+
+    /// Sync mode: the parent's next commit applies it.
+    pub fn set_position(&mut self, (x, y): (i32, i32)) {
+        self.subsurface.set_position(x, y);
+        self.position = (x, y);
+    }
+
+    /// Unmaps the icon and its label at once; the shared icon buffer stays.
+    pub fn destroy(self) {
+        if let (Some(label), Some((subsurface, buffer))) = (self.label, self.label_parts) {
+            subsurface.destroy();
+            label.destroy();
+            buffer.destroy();
+        }
+        self.subsurface.destroy();
+        self.surface.destroy();
     }
 }
 
