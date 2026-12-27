@@ -1,57 +1,82 @@
-//! Spike: one solid test icon subsurface that is the source of an outgoing drag. The M1 icon
-//! grid replaces it.
-
-use std::error::Error;
+//! Desktop icons: one subsurface per entry of the desktop folder, placed in a grid.
 
 use smithay_client_toolkit::{
-    compositor::CompositorState,
     reexports::client::{
         QueueHandle,
-        globals::GlobalList,
         protocol::{wl_buffer::WlBuffer, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
     },
-    shm::Shm,
     subcompositor::SubcompositorState,
 };
 
-use crate::{State, solid_shm_buffer};
+use crate::State;
 
-const X: i32 = 96;
-const Y: i32 = 96;
-const SIZE: u32 = 64;
-const COLOR: u32 = 0xFF35_84E4;
+pub const SIZE: u32 = 64;
+const CELL_W: i32 = 96;
+const CELL_H: i32 = 110;
+const MARGIN: i32 = 16;
+/// Offset of the icon square in its cell.
+const ICON_X: i32 = 16;
+const ICON_Y: i32 = 8;
 
-pub struct TestIcon {
+pub struct DesktopIcon {
     pub surface: WlSurface,
     _subsurface: WlSubsurface,
-    _buffer: WlBuffer,
     pub uri: String,
 }
 
-impl TestIcon {
+impl DesktopIcon {
+    /// `buffer` is shared by all icons of one kind.
     pub fn new(
-        compositor: &CompositorState,
-        globals: &GlobalList,
-        shm: &Shm,
+        subcompositor: &SubcompositorState,
         parent: &WlSurface,
+        (x, y): (i32, i32),
+        buffer: &WlBuffer,
         uri: String,
         qh: &QueueHandle<State>,
-    ) -> Result<TestIcon, Box<dyn Error>> {
-        let subcompositor =
-            SubcompositorState::bind(compositor.wl_compositor().clone(), globals, qh)?;
+    ) -> DesktopIcon {
         let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), qh);
-        subsurface.set_position(X, Y);
-        let buffer = solid_shm_buffer(shm, SIZE, SIZE, COLOR, qh)?;
-        surface.attach(Some(&buffer), 0, 0);
+        subsurface.set_position(x, y);
+        surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         // Sync mode: the parent's next commit shows it.
         surface.commit();
-        println!("icon x={X} y={Y} size={SIZE} uri={uri}");
-        Ok(TestIcon {
+        DesktopIcon {
             surface,
             _subsurface: subsurface,
-            _buffer: buffer,
             uri,
-        })
+        }
+    }
+}
+
+/// Top-left corner of the icon square of grid cell `index`, column-major, for an output
+/// `height` pixels high.
+pub fn grid_position(index: usize, height: u32) -> (i32, i32) {
+    let rows = (height.saturating_sub(2 * MARGIN as u32) / CELL_H as u32).max(1) as usize;
+    let (column, row) = ((index / rows) as i32, (index % rows) as i32);
+    (
+        MARGIN + column * CELL_W + ICON_X,
+        MARGIN + row * CELL_H + ICON_Y,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grid_position;
+
+    #[test]
+    fn grid_first_column() {
+        assert_eq!(grid_position(0, 720), (32, 24));
+        assert_eq!(grid_position(1, 720), (32, 134));
+        assert_eq!(grid_position(2, 720), (32, 244));
+    }
+
+    #[test]
+    fn grid_wraps_to_next_column() {
+        assert_eq!(grid_position(6, 720), (128, 24));
+    }
+
+    #[test]
+    fn grid_low_output_has_one_row() {
+        assert_eq!(grid_position(1, 100), (128, 24));
     }
 }

@@ -1,5 +1,5 @@
-//! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the test icon's
-//! URI out. The dnd core replaces it in M3.
+//! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the URI of an
+//! icon of the icon grid out. The dnd core replaces it in M3.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -38,8 +38,8 @@ pub struct Dnd {
     pointers: Vec<WlPointer>,
     /// Last `selected_action` of the current drag, to log only changes.
     action: Option<DndAction>,
-    /// The outgoing drag; dropping it destroys the `wl_data_source`.
-    source: Option<DragSource>,
+    /// The outgoing drag and its URI; dropping it destroys the `wl_data_source`.
+    source: Option<(DragSource, String)>,
     /// Last `action` of the outgoing drag, to log only changes.
     source_action: Option<DndAction>,
     loop_handle: LoopHandle<'static, State>,
@@ -322,11 +322,7 @@ impl PointerHandler for State {
             else {
                 continue;
             };
-            let Some(icon) = self
-                .icon
-                .as_ref()
-                .filter(|icon| icon.surface == event.surface)
-            else {
+            let Some(icon) = self.icons.iter().find(|icon| icon.surface == event.surface) else {
                 continue;
             };
             let (surface, uri) = (icon.surface.clone(), icon.uri.clone());
@@ -346,9 +342,9 @@ impl PointerHandler for State {
                 .manager
                 .create_drag_and_drop_source(qh, [URI_LIST], DndAction::Copy);
             source.start_drag(device, &surface, None, serial);
-            dnd.source = Some(source);
-            dnd.source_action = None;
             println!("dnd source start uri={uri}");
+            dnd.source = Some((source, uri));
+            dnd.source_action = None;
         }
     }
 }
@@ -371,11 +367,11 @@ impl DataSourceHandler for State {
         mime: String,
         mut fd: WritePipe,
     ) {
-        let Some(icon) = &self.icon else {
+        let Some((_, uri)) = &self.dnd().source else {
             return;
         };
         // shortcut: blocking write, move to a calloop source when M3 sends many URIs
-        if let Err(e) = fd.write_all(format!("{}\r\n", icon.uri).as_bytes()) {
+        if let Err(e) = fd.write_all(format!("{uri}\r\n").as_bytes()) {
             eprintln!("dnd source error {e}");
         }
         drop(fd);
@@ -385,7 +381,11 @@ impl DataSourceHandler for State {
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
         let dnd = self.dnd();
         // Sway 1.12 also sends `cancelled` after `dnd_finished`, when the source is already gone.
-        if dnd.source.as_ref().is_some_and(|s| s.inner() == source) {
+        if dnd
+            .source
+            .as_ref()
+            .is_some_and(|(s, _)| s.inner() == source)
+        {
             println!("dnd source cancelled");
             dnd.source = None;
         }

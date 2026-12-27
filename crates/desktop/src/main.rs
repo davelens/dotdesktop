@@ -2,7 +2,7 @@ mod dnd;
 mod icon;
 mod platform;
 
-use std::{error::Error, process::ExitCode};
+use std::{error::Error, path::PathBuf, process::ExitCode};
 
 use calloop::{
     EventLoop,
@@ -35,16 +35,27 @@ use smithay_client_toolkit::{
         },
     },
     shm::{Shm, ShmHandler, raw::RawPool},
+    subcompositor::SubcompositorState,
 };
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
     let probe = args.iter().any(|arg| arg == "--probe");
-    let icon_uri = args
+    let desktop = args
         .iter()
-        .position(|arg| arg == "--icon")
-        .map(|i| args.get(i + 1).cloned().ok_or("--icon needs a URI"))
-        .transpose()?;
+        .position(|arg| arg == "--desktop")
+        .map(|i| {
+            args.get(i + 1)
+                .map(PathBuf::from)
+                .ok_or("--desktop needs a folder")
+        })
+        .transpose()?
+        .or_else(|| fileops::desktop_dir(|key| std::env::var(key).ok()));
+    let Some(desktop) = desktop else {
+        eprintln!("error: HOME is not set");
+        return Ok(ExitCode::from(2));
+    };
+    let desktop = std::path::absolute(desktop)?;
     // Created first: it blocks SIGINT/SIGTERM so that they arrive through the event loop.
     let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
 
@@ -83,10 +94,23 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             "warning: compositor lacks wp_viewporter; the background uses a full-size buffer"
         );
     }
+    let entries = fileops::list(&desktop).unwrap_or_else(|e| {
+        eprintln!("warning: desktop folder {}: {e}", desktop.display());
+        Vec::new()
+    });
+    println!(
+        "desktop dir={} entries={}",
+        desktop.display(),
+        entries.len()
+    );
 
     let compositor_state = CompositorState::bind(&globals, &qh)?;
     let layer_shell = LayerShell::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
+    let subcompositor =
+        SubcompositorState::bind(compositor_state.wl_compositor().clone(), &globals, &qh)?;
+    let file_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFF35_84E4, &qh)?;
+    let folder_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFFE5_A50A, &qh)?;
 
     let surface = compositor_state.create_surface(&qh);
     let viewport = match strategy {
@@ -115,19 +139,6 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     // First commit without a buffer asks for the first configure.
     layer.commit();
 
-    let icon = icon_uri
-        .map(|uri| {
-            icon::TestIcon::new(
-                &compositor_state,
-                &globals,
-                &shm,
-                layer.wl_surface(),
-                uri,
-                &qh,
-            )
-        })
-        .transpose()?;
-
     let mut event_loop = EventLoop::<State>::try_new()?;
     let dnd = match caps.data_device {
         true => Some(dnd::Dnd::bind(&globals, &qh, event_loop.handle())?),
@@ -141,7 +152,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         layer,
         viewport,
         buffer,
-        icon,
+        subcompositor,
+        file_buffer,
+        folder_buffer,
+        entries,
+        icons: Vec::new(),
         dnd,
         configured: false,
         probe,
@@ -188,8 +203,13 @@ struct State {
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     buffer: Option<WlBuffer>,
-    /// Drag source spike from `--icon <uri>`.
-    icon: Option<icon::TestIcon>,
+    subcompositor: SubcompositorState,
+    /// Icon rasters, one per kind, shared by all icons of that kind.
+    file_buffer: WlBuffer,
+    folder_buffer: WlBuffer,
+    /// Desktop folder entries, turned into `icons` at the first configure.
+    entries: Vec<fileops::Entry>,
+    icons: Vec<icon::DesktopIcon>,
     /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
     configured: bool,
@@ -224,6 +244,23 @@ impl LayerShellHandler for State {
         let surface = self.layer.wl_surface();
         surface.attach(self.buffer.as_ref(), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        if !self.configured {
+            // shortcut: layout from the first configure, re-lay out on output changes in M5
+            self.icons = std::mem::take(&mut self.entries)
+                .into_iter()
+                .enumerate()
+                .map(|(i, entry)| {
+                    let (x, y) = icon::grid_position(i, h);
+                    let (buffer, kind) = match entry.kind {
+                        fileops::Kind::File => (&self.file_buffer, "file"),
+                        fileops::Kind::Folder => (&self.folder_buffer, "folder"),
+                    };
+                    let uri = fileops::file_uri(&entry.path);
+                    println!("icon x={x} y={y} size={} kind={kind} uri={uri}", icon::SIZE);
+                    icon::DesktopIcon::new(&self.subcompositor, surface, (x, y), buffer, uri, qh)
+                })
+                .collect();
+        }
         self.layer.commit();
 
         if !self.configured {
@@ -329,7 +366,7 @@ impl ProvidesRegistryState for State {
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpSinglePixelBufferManagerV1);
-// Background buffers are never written after creation, so `release` needs no action.
+// Background and icon buffers are never written after creation, so `release` needs no action.
 delegate_noop!(State: ignore WlBuffer);
 delegate_registry!(State);
 smithay_client_toolkit::delegate_dispatch2!(State);

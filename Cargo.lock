@@ -81,6 +81,7 @@ name = "dotdesktop"
 version = "0.1.0"
 dependencies = [
  "calloop",
+ "fileops",
  "smithay-client-toolkit",
 ]
 
@@ -99,6 +100,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "fileops"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"

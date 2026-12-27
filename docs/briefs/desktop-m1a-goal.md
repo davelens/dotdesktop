@@ -101,6 +101,21 @@ Find out by running: whether the first `grim` capture after `configured` already
 
 ## Outcome
 
-Not started.
+Done 2026-12-27: `bin/check` exit 0.
+
+1. Unit tests: `cargo test --workspace` exit 0. `dotdesktop` 24 tests (the 21 of M0c plus 3 `grid_position` tests: indexes 0, 1, 2 at height 720; index 6; height 100). `fileops` 18 tests: 9 `parse_user_dirs`, 3 `desktop_dir`, 3 `list` (order and dotfiles; kinds with a symlink to a folder and a broken symlink; missing folder), 3 `file_uri`.
+2. Grid (`bin/check` smoke run, `$tmp=/tmp/tmp.9zJeX1Gbbz`): `desktop dir=$tmp/desktop entries=3`, `icon x=32 y=24 size=64 kind=file uri=file://$tmp/desktop/b.txt`, `icon x=32 y=134 size=64 kind=folder uri=file://$tmp/desktop/Folder`, `icon x=32 y=244 size=64 kind=file uri=file://$tmp/desktop/icon%20file.txt`, in this order (the smoke compares the exact sequence); no `.hidden` line.
+3. Pixels: `smoke: pixel x=64 y=56 rgb=3584e4`, `smoke: pixel x=64 y=166 rgb=e5a50a`, `smoke: pixel x=64 y=276 rgb=3584e4`.
+4. Drag: client `client enter mimes=text/uri-list source_actions=copy`, `client uri=file://$tmp/desktop/icon%20file.txt`, `client received`, exit 0; desktop `dnd source start uri=file://$tmp/desktop/icon%20file.txt`, `dnd source action=copy`, `dnd source dropped`, `dnd source send mime=text/uri-list`, `dnd source finished`, no `dnd source cancelled`. M0b drops unchanged: `dnd drop x=640 y=360`, both `dnd uri=` lines, `dnd finished`; rejected drop `dnd reject`, client exit 1.
+5. 5 more consecutive `bin/smoke` runs: all exit 0 (`rss_kb` 4112, 4096, 4120, 4104, 4132). `SWAY_BIN=/nonexistent bin/smoke`: `smoke: skip (sway not found)`, exit 0.
+6. After `bin/smoke`, `pgrep -a 'sway|dotdesktop|dnd_client|grim'` shows only `sway`, `swaybg`, `swayidle` of the user's session. `rg -n 'swaymsg|pkill|killall' bin tests crates`: nothing. `rg -n 'Desktop' bin tests`: nothing (a fixture comment first said `~/Desktop`; reworded). `grep -n '"\$bin"' bin/smoke | grep -vc -- '--desktop'`: `0`.
+7. Records: this Outcome; `desktop-plan.md` (M1 slices line, M1a–M1f rows, `Next:` M1b, M5 follow-ups); `coding-standards.md` workspace line.
+
+- RSS: `smoke: rss_kb=4128` in the `bin/check` run (M0c: 4040), after three icons, two drops and one outgoing drag.
+- Find out by running: the first `grim` capture after `configured` already has the icon colours (`smoke: pixel tries=1` for all three pixels in all 7 runs). Sway 1.12 shows one shared `wl_buffer` on several subsurfaces: `b.txt` and `icon file.txt` attach the same file buffer, and both pixels are `3584e4`.
+- Also checked: `env -u HOME target/debug/dotdesktop` prints `error: HOME is not set`, exit 2.
+- Differences from Scope: the smoke also prints `smoke: pixel tries=<n>` after each pixel line, to record the tries. `desktop_dir` treats an empty `HOME` as unset and ignores a relative `XDG_CONFIG_HOME` (XDG Base Directory spec). In `parse_user_dirs`, a value without a closing quote is ignored (as GLib does). The M1b–M1f rows depend each on the slice before it.
+- No new crates.
+- Follow-ups: none new.
 
 <!-- Replace the line above with `Done <YYYY-MM-DD>: …` (evidence per checklist item, counts, differences from Scope, follow-ups) or, when the run stops short, `Blocked: …` (the cause and what unblocks it). -->

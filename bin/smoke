@@ -46,6 +46,10 @@ cargo build --quiet --examples
 bin=target/debug/dotdesktop
 client=target/debug/examples/dnd_client
 
+# Fixture desktop folder: the desktop never sees the real home folders.
+mkdir -p "$tmp/desktop/Folder"
+touch "$tmp/desktop/icon file.txt" "$tmp/desktop/b.txt" "$tmp/desktop/.hidden"
+
 # -V: the socket name is an INFO log line.
 env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY \
   WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
@@ -62,7 +66,7 @@ export SWAYSOCK
 echo "smoke: headless sway on $WAYLAND_DISPLAY"
 
 status=0
-timeout 10 "$bin" --probe >"$tmp/probe.log" 2>&1 || status=$?
+timeout 10 "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "probe exit $status"
 for line in \
   "compositor=sway" \
@@ -74,12 +78,39 @@ for line in \
 done
 sed 's/^/smoke: probe: /' "$tmp/probe.log"
 
-# The icon URI points into $tmp; nobody opens it.
-icon_uri="file://$tmp/icon%20file.txt"
-"$bin" --icon "$icon_uri" >"$tmp/run.log" 2>&1 &
+# The icon URIs point into $tmp; nobody opens them.
+icon_uri="file://$tmp/desktop/icon%20file.txt"
+"$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
-grep -qxF "icon x=96 y=96 size=64 uri=$icon_uri" "$tmp/run.log" || fail "no icon line"
+expected=(
+  "desktop dir=$tmp/desktop entries=3"
+  "icon x=32 y=24 size=64 kind=file uri=file://$tmp/desktop/b.txt"
+  "icon x=32 y=134 size=64 kind=folder uri=file://$tmp/desktop/Folder"
+  "icon x=32 y=244 size=64 kind=file uri=$icon_uri"
+)
+actual=$(grep -xF "${expected[@]/#/-e}" "$tmp/run.log" || true)
+[[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "grid lines differ: $actual"
+! grep -qF ".hidden" "$tmp/run.log" || fail "hidden entry listed"
+sed -n 's/^\(desktop\|icon\) /smoke: run: &/p' "$tmp/run.log"
+
+# Pixel check, before the first client covers part of b.txt: icon centres.
+if command -v grim >/dev/null; then
+  for check in "64 56 3584e4" "64 166 e5a50a" "64 276 3584e4"; do
+    read -r x y want <<<"$check"
+    rgb=
+    for try in $(seq 20); do
+      rgb=$(grim -g "$x,$y 1x1" -t ppm - | tail -c 3 | od -An -tx1 | tr -d ' \n' || true)
+      [[ $rgb == "$want" ]] && break
+      sleep 0.1
+    done
+    [[ $rgb == "$want" ]] || fail "pixel x=$x y=$y rgb=$rgb, want $want"
+    echo "smoke: pixel x=$x y=$y rgb=$rgb"
+    echo "smoke: pixel tries=$try"
+  done
+else
+  echo "smoke: skip pixel check (grim not found)"
+fi
 
 # Accepted drop: the URIs point into $tmp and are only logged, never opened.
 status=0
@@ -108,9 +139,9 @@ for line in "dnd enter mimes=text/plain source_actions=copy,move" "dnd reject"; 
 done
 ! grep -qxF "dnd uri=file://$tmp/three.txt" "$tmp/run.log" || fail "rejected drop: URI was read"
 
-# Outgoing drag: from the icon at (96, 96)-(160, 160) to the client surface.
+# Outgoing drag: from icon file.txt at (32, 244)-(96, 308) to the client surface.
 status=0
-timeout 10 "$client" --receive 128 128 >"$tmp/client3.log" 2>&1 || status=$?
+timeout 10 "$client" --receive 64 276 >"$tmp/client3.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "outgoing drag: client exit $status"
 for line in \
   "client enter mimes=text/uri-list source_actions=copy" \

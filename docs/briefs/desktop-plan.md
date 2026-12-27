@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M1 — icon grid (cut into slices first)
+Next: M1b — MIME types and theme icons
 
 ## Ask
 
@@ -41,7 +41,7 @@ Workspace, `bin/check`, platform detection, transparent layer surface, drag and 
 
 ### M1 — Icon grid (open)
 
-`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: to be cut when M0 is done.
+`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b, M1c, M1d, M1e, M1f.
 
 ### M2 — Interaction (open)
 
@@ -59,6 +59,11 @@ Clipboard copy, cut and paste with the GNOME clipboard format, trash, context me
 
 Multi-output behavior (the user decides first), compositor matrix on each installed compositor. Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: to be cut.
 
+Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
+
+- Bug: nested niri is detected as `compositor=sway`. `Compositor::detect` checks `SWAYSOCK` first, and the nested niri inherits it from the outer Sway. Possible fix: trust `NIRI_SOCKET` first when its file name contains `.<WAYLAND_DISPLAY>.` (niri names it `niri.<display>.<pid>.sock`).
+- When the compositor quits, the desktop exits with `Error: OtherError(IoError(… BrokenPipe …))`. The connection loss is expected; the message can be cleaner.
+
 ## Slices
 
 | ID | Slice | Depends on | Brief | Status |
@@ -66,6 +71,12 @@ Multi-output behavior (the user decides first), compositor matrix on each instal
 | M0a | Workspace, `bin/check`, platform detection, transparent layer surface, headless Sway smoke test | — | [brief](desktop-m0a-goal.md) | done |
 | M0b | Incoming drops: data device logs MIME types and actions, reads `text/uri-list`; test client drags onto the desktop | M0a | [brief](desktop-m0b-goal.md) | done |
 | M0c | Outgoing drag from one test icon subsurface, test client receives URIs, RSS recorded, user's Nautilus and niri hand check | M0b | [brief](desktop-m0c-goal.md) | done |
+| M1a | `fileops` crate, placeholder icon grid from the desktop folder, drag from any icon, fixture smoke test | M0c | [brief](desktop-m1a-goal.md) | done |
+| M1b | MIME type per entry (shared-mime-info globs, `inode/directory`) and theme icons (hicolor, Adwaita; PNG and SVG), one shared raster per MIME type and size | M1a | — | open |
+| M1c | Labels: the file name under the icon, 96×110 icon buffers | M1b | — | open |
+| M1d | inotify watch: create, delete and rename in the desktop folder update the grid | M1c | — | open |
+| M1e | Double-click on a file opens it through `mimeapps.list` and its `.desktop` entry; fixture smoke test | M1d | — | open |
+| M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | — | open |
 
 ## Done when
 
