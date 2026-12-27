@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M0c — outgoing drag from one test icon subsurface, test client receives URIs, RSS recorded, user's Nautilus and niri hand check
+Next: M1 — icon grid (cut into slices first)
 
 ## Ask
 
@@ -35,9 +35,9 @@ Next: M0c — outgoing drag from one test icon subsurface, test client receives 
 
 ## Milestones
 
-### M0 — Spike (open)
+### M0 — Spike (done)
 
-Workspace, `bin/check`, platform detection, transparent layer surface, drag and drop in both directions with a test client. Accept: `bin/check` exit 0 (includes the headless Sway smoke tests); the user confirms Nautilus ↔ desktop on Sway and on nested niri. Slices: M0a (done), M0b (done), **M0c** (next).
+Workspace, `bin/check`, platform detection, transparent layer surface, drag and drop in both directions with a test client. Accept: `bin/check` exit 0 (includes the headless Sway smoke tests); the user confirms Nautilus ↔ desktop on Sway and on nested niri. Slices: M0a (done), M0b (done), M0c (done). Evidence: [M0c Outcome](desktop-m0c-goal.md#outcome); RSS `rss_kb=4040` after three drops and one outgoing drag in headless Sway.
 
 ### M1 — Icon grid (open)
 
@@ -65,7 +65,7 @@ Multi-output behavior (the user decides first), compositor matrix on each instal
 |---|---|---|---|---|
 | M0a | Workspace, `bin/check`, platform detection, transparent layer surface, headless Sway smoke test | — | [brief](desktop-m0a-goal.md) | done |
 | M0b | Incoming drops: data device logs MIME types and actions, reads `text/uri-list`; test client drags onto the desktop | M0a | [brief](desktop-m0b-goal.md) | done |
-| M0c | Outgoing drag from one test icon subsurface, test client receives URIs, RSS recorded, user's Nautilus and niri hand check | M0b | — | open |
+| M0c | Outgoing drag from one test icon subsurface, test client receives URIs, RSS recorded, user's Nautilus and niri hand check | M0b | [brief](desktop-m0c-goal.md) | done |
 
 ## Done when
 

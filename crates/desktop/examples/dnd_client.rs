@@ -1,14 +1,22 @@
-//! Smoke-test drag source: drags URIs from its own layer surface to an output position with a
-//! virtual pointer. Usage: `dnd_client [--mime <type>] <x> <y> <uri>...`.
-//! Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
+//! Smoke-test drag source and drop target, driven by a virtual pointer.
+//! Send: `dnd_client [--mime <type>] <x> <y> <uri>...` drags URIs from its own layer surface to an
+//! output position. Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
+//! Receive: `dnd_client --receive <x> <y>` drags from an output position to its own surface and
+//! reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
 
-use std::{error::Error, io::Write, process::ExitCode, time::Instant};
+use std::{
+    error::Error,
+    io::{Read, Write},
+    process::ExitCode,
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::{
         DataDeviceManagerState, WritePipe,
-        data_device::{DataDevice, DataDeviceHandler},
+        data_device::{DataDevice, DataDeviceData, DataDeviceHandler},
         data_offer::{DataOfferHandler, DragOffer},
         data_source::{DataSourceHandler, DragSource},
     },
@@ -16,7 +24,7 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         client::{
-            Connection, Dispatch, QueueHandle, delegate_noop,
+            Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
             globals::registry_queue_init,
             protocol::{
                 wl_buffer::WlBuffer,
@@ -56,6 +64,9 @@ use smithay_client_toolkit::{
 
 const BTN_LEFT: u32 = 0x110;
 const SIZE: u32 = 64;
+const URI_LIST: &str = "text/uri-list";
+/// Motions to the client surface before a drag `enter` is given up.
+const ENTER_TRIES: u32 = 100;
 const GLOBALS: [&str; 7] = [
     "wl_compositor",
     "zwlr_layer_shell_v1",
@@ -69,8 +80,10 @@ const GLOBALS: [&str; 7] = [
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     let Some((mimes, target, uris)) = parse_args(std::env::args().skip(1).collect()) else {
         eprintln!("usage: dnd_client [--mime <type>] <x> <y> <uri>...");
+        eprintln!("       dnd_client --receive <x> <y>");
         return Ok(ExitCode::from(2));
     };
+    let receive = mimes.is_empty();
 
     let conn = Connection::connect_to_env()?;
     let (globals, mut event_queue) = registry_queue_init::<Client>(&conn)?;
@@ -121,6 +134,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         mimes,
         uris,
         target,
+        conn: conn.clone(),
+        qh: qh.clone(),
+        receive,
+        tries: 0,
         step: Step::Setup,
         configured: false,
         start: Instant::now(),
@@ -134,9 +151,15 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::from(client.exit.unwrap_or(2)))
 }
 
+/// Empty MIME types and URIs: receive mode.
 type Args = (Vec<String>, (u32, u32), Vec<String>);
 
 fn parse_args(mut args: Vec<String>) -> Option<Args> {
+    if let [flag, x, y] = args.as_slice()
+        && flag == "--receive"
+    {
+        return Some((Vec::new(), (x.parse().ok()?, y.parse().ok()?), Vec::new()));
+    }
     let mimes = if args.first().map(String::as_str) == Some("--mime") {
         let mime = args.get(1)?.clone();
         args.drain(..2);
@@ -169,6 +192,14 @@ enum Step {
     /// The sync after that `target`, so that the target's `set_actions` is in.
     TargetSync,
     Released,
+    /// Receive: the sync after the motion to the source position.
+    SourceSync,
+    /// Receive: the sync after the press.
+    PressSync,
+    /// Receive: a drag `enter` on the client surface; each sync before it moves again.
+    DragEnter,
+    /// Receive: `drop` on the client surface.
+    Drop,
 }
 
 struct Client {
@@ -187,6 +218,11 @@ struct Client {
     mimes: Vec<String>,
     uris: Vec<String>,
     target: (u32, u32),
+    conn: Connection,
+    qh: QueueHandle<Client>,
+    receive: bool,
+    /// Receive: motions to the client surface so far.
+    tries: u32,
     step: Step,
     configured: bool,
     start: Instant,
@@ -219,10 +255,21 @@ impl Client {
 
     fn start(&mut self) {
         let ready = self.configured && self.pointer.is_some() && self.extent().is_some();
-        if self.step == Step::Setup && ready {
+        if self.step != Step::Setup || !ready {
+            return;
+        }
+        if self.receive {
+            self.step = Step::SourceSync;
+            self.move_to(self.target);
+            self.sync();
+        } else {
             self.step = Step::Enter;
             self.move_to((SIZE / 2, SIZE / 2));
         }
+    }
+
+    fn sync(&self) {
+        self.conn.display().sync(&self.qh, ());
     }
 }
 
@@ -345,6 +392,29 @@ impl Dispatch<WlCallback, ()> for Client {
                 client.step = Step::Released;
                 client.button(ButtonState::Released);
             }
+            Step::SourceSync => {
+                client.step = Step::PressSync;
+                client.button(ButtonState::Pressed);
+                client.sync();
+            }
+            Step::PressSync => {
+                client.step = Step::DragEnter;
+                client.tries = 1;
+                client.move_to((SIZE / 2, SIZE / 2));
+                client.sync();
+            }
+            // The desktop starts the drag some time after the press: move until `enter` arrives.
+            Step::DragEnter => {
+                if client.tries >= ENTER_TRIES {
+                    eprintln!("client: no drag enter");
+                    client.exit = Some(1);
+                    return;
+                }
+                sleep(Duration::from_millis(20));
+                client.tries += 1;
+                client.move_to((SIZE / 2 + client.tries % 2, SIZE / 2));
+                client.sync();
+            }
             _ => {}
         }
     }
@@ -401,16 +471,60 @@ impl DataSourceHandler for Client {
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 }
 
+fn drag_offer(data_device: &WlDataDevice) -> Option<DragOffer> {
+    data_device.data::<DataDeviceData>()?.drag_offer()
+}
+
+/// Same format as the desktop's `dnd::actions`.
+fn actions(actions: DndAction) -> String {
+    let names: Vec<&str> = [
+        (DndAction::Copy, "copy"),
+        (DndAction::Move, "move"),
+        (DndAction::Ask, "ask"),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| actions.contains(*flag))
+    .map(|(_, name)| name)
+    .collect();
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(",")
+    }
+}
+
 impl DataDeviceHandler for Client {
     fn enter(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataDevice,
+        data_device: &WlDataDevice,
         _: f64,
         _: f64,
-        _: &WlSurface,
+        surface: &WlSurface,
     ) {
+        if self.step != Step::DragEnter || surface != self.layer.wl_surface() {
+            return;
+        }
+        let Some(offer) = drag_offer(data_device) else {
+            return;
+        };
+        self.step = Step::Drop;
+        eprintln!("client: drag enter after {} motions", self.tries);
+        let mimes = offer.with_mime_types(|mimes| mimes.join(","));
+        println!(
+            "client enter mimes={mimes} source_actions={}",
+            actions(offer.source_actions)
+        );
+        // Sent before the release on the same connection, so the compositor has them first.
+        if offer.with_mime_types(|mimes| mimes.iter().any(|m| m == URI_LIST)) {
+            offer.accept_mime_type(offer.serial, Some(URI_LIST.into()));
+            offer.set_actions(DndAction::Copy, DndAction::Copy);
+        } else {
+            eprintln!("client: no text/uri-list");
+            self.exit = Some(1);
+        }
+        self.button(ButtonState::Released);
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
@@ -419,7 +533,40 @@ impl DataDeviceHandler for Client {
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
 
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(
+        &mut self,
+        conn: &Connection,
+        _: &QueueHandle<Self>,
+        data_device: &WlDataDevice,
+    ) {
+        if self.step != Step::Drop || self.exit.is_some() {
+            return;
+        }
+        let Some(offer) = drag_offer(data_device) else {
+            return;
+        };
+        let mut text = String::new();
+        // Blocking read: the source writes once the compositor forwards the receive request.
+        let read = offer.receive(URI_LIST.into()).and_then(|mut pipe| {
+            conn.flush().map_err(std::io::Error::other)?;
+            pipe.read_to_string(&mut text)
+        });
+        if let Err(e) = read {
+            eprintln!("client: read error {e}");
+            offer.destroy();
+            self.exit = Some(1);
+            return;
+        }
+        for line in text.lines() {
+            if !line.is_empty() && !line.starts_with('#') {
+                println!("client uri={line}");
+            }
+        }
+        offer.finish();
+        offer.destroy();
+        println!("client received");
+        self.exit = Some(0);
+    }
 }
 
 impl DataOfferHandler for Client {

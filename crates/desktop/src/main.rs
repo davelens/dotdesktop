@@ -1,4 +1,5 @@
 mod dnd;
+mod icon;
 mod platform;
 
 use std::{error::Error, process::ExitCode};
@@ -37,7 +38,13 @@ use smithay_client_toolkit::{
 };
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    let probe = std::env::args().any(|arg| arg == "--probe");
+    let args: Vec<String> = std::env::args().collect();
+    let probe = args.iter().any(|arg| arg == "--probe");
+    let icon_uri = args
+        .iter()
+        .position(|arg| arg == "--icon")
+        .map(|i| args.get(i + 1).cloned().ok_or("--icon needs a URI"))
+        .transpose()?;
     // Created first: it blocks SIGINT/SIGTERM so that they arrive through the event loop.
     let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
 
@@ -96,7 +103,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
                 .bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?
                 .create_u32_rgba_buffer(0, 0, 0, 0, &qh, ()),
         ),
-        BackgroundStrategy::TinyShm => Some(transparent_shm_buffer(&shm, 1, 1, &qh)?),
+        BackgroundStrategy::TinyShm => Some(solid_shm_buffer(&shm, 1, 1, 0, &qh)?),
         BackgroundStrategy::FullShm => None,
     };
 
@@ -107,6 +114,19 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     layer.set_keyboard_interactivity(KeyboardInteractivity::None);
     // First commit without a buffer asks for the first configure.
     layer.commit();
+
+    let icon = icon_uri
+        .map(|uri| {
+            icon::TestIcon::new(
+                &compositor_state,
+                &globals,
+                &shm,
+                layer.wl_surface(),
+                uri,
+                &qh,
+            )
+        })
+        .transpose()?;
 
     let mut event_loop = EventLoop::<State>::try_new()?;
     let dnd = match caps.data_device {
@@ -121,6 +141,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         layer,
         viewport,
         buffer,
+        icon,
         dnd,
         configured: false,
         probe,
@@ -141,15 +162,22 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// A zero-filled ARGB buffer, which is fully transparent.
-fn transparent_shm_buffer(
+/// An ARGB8888 buffer filled with one premultiplied colour; `0` is fully transparent.
+fn solid_shm_buffer(
     shm: &Shm,
     width: u32,
     height: u32,
+    argb: u32,
     qh: &QueueHandle<State>,
 ) -> Result<WlBuffer, Box<dyn Error>> {
     let (w, h) = (width as i32, height as i32);
     let mut pool = RawPool::new((w * h * 4) as usize, shm)?;
+    // New pool memory is already zero; writing zeros would only touch pages and grow RSS.
+    if argb != 0 {
+        for pixel in pool.mmap().as_chunks_mut::<4>().0 {
+            *pixel = argb.to_le_bytes();
+        }
+    }
     Ok(pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, (), qh))
 }
 
@@ -160,7 +188,9 @@ struct State {
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     buffer: Option<WlBuffer>,
-    /// Drop target; `None` when the compositor lacks `wl_data_device_manager`.
+    /// Drag source spike from `--icon <uri>`.
+    icon: Option<icon::TestIcon>,
+    /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
     configured: bool,
     probe: bool,
@@ -184,7 +214,7 @@ impl LayerShellHandler for State {
         match &self.viewport {
             Some(viewport) => viewport.set_destination(w as i32, h as i32),
             None => {
-                let buffer = transparent_shm_buffer(&self.shm, w, h, qh)
+                let buffer = solid_shm_buffer(&self.shm, w, h, 0, qh)
                     .expect("create full-size wl_shm buffer");
                 if let Some(old) = self.buffer.replace(buffer) {
                     old.destroy();

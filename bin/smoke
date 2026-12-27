@@ -74,9 +74,12 @@ for line in \
 done
 sed 's/^/smoke: probe: /' "$tmp/probe.log"
 
-"$bin" >"$tmp/run.log" 2>&1 &
+# The icon URI points into $tmp; nobody opens it.
+icon_uri="file://$tmp/icon%20file.txt"
+"$bin" --icon "$icon_uri" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
+grep -qxF "icon x=96 y=96 size=64 uri=$icon_uri" "$tmp/run.log" || fail "no icon line"
 
 # Accepted drop: the URIs point into $tmp and are only logged, never opened.
 status=0
@@ -104,6 +107,28 @@ for line in "dnd enter mimes=text/plain source_actions=copy,move" "dnd reject"; 
   grep -qxF "$line" "$tmp/run.log" || fail "rejected drop: log lacks '$line'"
 done
 ! grep -qxF "dnd uri=file://$tmp/three.txt" "$tmp/run.log" || fail "rejected drop: URI was read"
+
+# Outgoing drag: from the icon at (96, 96)-(160, 160) to the client surface.
+status=0
+timeout 10 "$client" --receive 128 128 >"$tmp/client3.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "outgoing drag: client exit $status"
+for line in \
+  "client enter mimes=text/uri-list source_actions=copy" \
+  "client uri=$icon_uri" \
+  "client received"; do
+  grep -qxF "$line" "$tmp/client3.log" || fail "outgoing drag: client lacks '$line'"
+done
+wait_for "$tmp/run.log" '^dnd source finished' || fail "outgoing drag: no 'dnd source finished'"
+for line in \
+  "dnd source start uri=$icon_uri" \
+  "dnd source send mime=text/uri-list" \
+  "dnd source action=copy" \
+  "dnd source dropped" \
+  "dnd source finished"; do
+  grep -qxF "$line" "$tmp/run.log" || fail "outgoing drag: log lacks '$line'"
+done
+! grep -qxF "dnd source cancelled" "$tmp/run.log" || fail "outgoing drag: source cancelled"
+sed 's/^/smoke: client: /' "$tmp/client3.log"
 grep '^dnd ' "$tmp/run.log" | sed 's/^/smoke: run: /'
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"

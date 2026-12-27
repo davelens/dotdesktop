@@ -45,7 +45,7 @@ Rust builds for glibc and musl. Verify each crate before you add it (see `projec
 - A drag offer has a list of MIME types and a set of actions (`copy`, `move`, `ask`). **Wayland does not tell the receiver which application started the drag.** Thus the desktop cannot select an adapter by application. It selects one by the MIME types that the offer contains.
 - Files are almost always sent as `text/uri-list`. Nautilus (GTK4), Dolphin, Thunar and Nemo all send and accept it.
 - In GTK4, the drop target does the copy or move. Thus for a drop from Nautilus, the desktop does the file operation. For a drop on Nautilus, Nautilus does it.
-- **Not verified:** the exact MIME list and actions that Nautilus 51 offers. Milestone 0 verifies this.
+- Verified in milestone 0 (Nautilus 51.2 on Sway 1.12 and niri 26.04): a drag from Nautilus offers `application/x-gtk-local-dnd`, `text/plain;charset=utf-8`, `text/uri-list`, and, when a portal runs, `application/vnd.portal.filetransfer` and `application/vnd.portal.files`, with the actions `copy,move,ask`. As a drop target, Nautilus asks for `text/uri-list` several times while the pointer hovers, closes some pipes before it reads them, and accepts a `copy`-only drag.
 
 ### Layers
 

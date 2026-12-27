@@ -1,35 +1,47 @@
-//! Drop target spike: logs incoming drags and reads `text/uri-list`. The dnd core replaces it in M3.
+//! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the test icon's
+//! URI out. The dnd core replaces it in M3.
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 
 use calloop::{LoopHandle, PostAction};
 use smithay_client_toolkit::{
     data_device_manager::{
-        DataDeviceManagerState,
+        DataDeviceManagerState, WritePipe,
         data_device::{DataDevice, DataDeviceData, DataDeviceHandler},
         data_offer::{DataOfferHandler, DragOffer},
+        data_source::{DataSourceHandler, DragSource},
     },
     reexports::client::{
         Connection, Proxy, QueueHandle,
         globals::{BindError, GlobalList},
         protocol::{
-            wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_seat::WlSeat,
+            wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
+            wl_data_source::WlDataSource, wl_pointer::WlPointer, wl_seat::WlSeat,
             wl_surface::WlSurface,
         },
     },
-    seat::{Capability, SeatHandler, SeatState},
+    seat::{
+        Capability, SeatHandler, SeatState,
+        pointer::{PointerData, PointerEvent, PointerEventKind, PointerHandler},
+    },
 };
 
 use crate::State;
 
 const URI_LIST: &str = "text/uri-list";
+const BTN_LEFT: u32 = 0x110;
 
 pub struct Dnd {
     manager: DataDeviceManagerState,
     seat_state: SeatState,
     devices: Vec<DataDevice>,
+    pointers: Vec<WlPointer>,
     /// Last `selected_action` of the current drag, to log only changes.
     action: Option<DndAction>,
+    /// The outgoing drag; dropping it destroys the `wl_data_source`.
+    source: Option<DragSource>,
+    /// Last `action` of the outgoing drag, to log only changes.
+    source_action: Option<DndAction>,
     loop_handle: LoopHandle<'static, State>,
 }
 
@@ -49,7 +61,10 @@ impl Dnd {
             manager,
             seat_state,
             devices,
+            pointers: Vec::new(),
             action: None,
+            source: None,
+            source_action: None,
             loop_handle,
         })
     }
@@ -235,19 +250,168 @@ impl SeatHandler for State {
         dnd.devices.push(device);
     }
 
-    fn new_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat, _: Capability) {}
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        if capability != Capability::Pointer {
+            return;
+        }
+        let dnd = self.dnd();
+        match dnd.seat_state.get_pointer(qh, &seat) {
+            Ok(pointer) => dnd.pointers.push(pointer),
+            Err(e) => eprintln!("dnd error {e}"),
+        }
+    }
 
     fn remove_capability(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: WlSeat,
-        _: Capability,
+        seat: WlSeat,
+        capability: Capability,
     ) {
+        if capability == Capability::Pointer {
+            self.dnd().release_pointers(&seat);
+        }
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
-        self.dnd().devices.retain(|d| d.data().seat() != &seat);
+        let dnd = self.dnd();
+        dnd.devices.retain(|d| d.data().seat() != &seat);
+        dnd.release_pointers(&seat);
+    }
+}
+
+fn pointer_seat(pointer: &WlPointer) -> Option<&WlSeat> {
+    pointer.data::<PointerData<()>>().map(PointerData::seat)
+}
+
+impl Dnd {
+    fn release_pointers(&mut self, seat: &WlSeat) {
+        self.pointers.retain(|pointer| {
+            if pointer_seat(pointer) != Some(seat) {
+                return true;
+            }
+            // `release` exists since wl_pointer version 3.
+            if pointer.version() >= 3 {
+                pointer.release();
+            }
+            false
+        });
+    }
+}
+
+impl PointerHandler for State {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            let PointerEventKind::Press {
+                button: BTN_LEFT,
+                serial,
+                ..
+            } = event.kind
+            else {
+                continue;
+            };
+            let Some(icon) = self
+                .icon
+                .as_ref()
+                .filter(|icon| icon.surface == event.surface)
+            else {
+                continue;
+            };
+            let (surface, uri) = (icon.surface.clone(), icon.uri.clone());
+            let dnd = self.dnd();
+            if dnd.source.is_some() {
+                continue;
+            }
+            let Some(device) = dnd
+                .devices
+                .iter()
+                .find(|d| Some(d.data().seat()) == pointer_seat(pointer))
+            else {
+                continue;
+            };
+            // The actions are set only here: `DragSource::set_actions` sends the request twice.
+            let source = dnd
+                .manager
+                .create_drag_and_drop_source(qh, [URI_LIST], DndAction::Copy);
+            source.start_drag(device, &surface, None, serial);
+            dnd.source = Some(source);
+            dnd.source_action = None;
+            println!("dnd source start uri={uri}");
+        }
+    }
+}
+
+impl DataSourceHandler for State {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        mime: String,
+        mut fd: WritePipe,
+    ) {
+        let Some(icon) = &self.icon else {
+            return;
+        };
+        // shortcut: blocking write, move to a calloop source when M3 sends many URIs
+        if let Err(e) = fd.write_all(format!("{}\r\n", icon.uri).as_bytes()) {
+            eprintln!("dnd source error {e}");
+        }
+        drop(fd);
+        println!("dnd source send mime={mime}");
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        let dnd = self.dnd();
+        // Sway 1.12 also sends `cancelled` after `dnd_finished`, when the source is already gone.
+        if dnd.source.as_ref().is_some_and(|s| s.inner() == source) {
+            println!("dnd source cancelled");
+            dnd.source = None;
+        }
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+        println!("dnd source dropped");
+    }
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+        println!("dnd source finished");
+        self.dnd().source = None;
+    }
+
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        action: DndAction,
+    ) {
+        let dnd = self.dnd();
+        if dnd.source_action != Some(action) {
+            dnd.source_action = Some(action);
+            println!("dnd source action={}", actions(action));
+        }
     }
 }
 
