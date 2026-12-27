@@ -289,6 +289,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     while !state.exit {
         event_loop.dispatch(None, &mut state)?;
+        state.selection_cleared();
     }
     conn.roundtrip()?;
     Ok(ExitCode::SUCCESS)

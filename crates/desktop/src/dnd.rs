@@ -13,6 +13,7 @@
 //! on the desktop moves the dragged icons (`drop.rs`). The data device also carries the clipboard
 //! source: Ctrl+C and Ctrl+X set the selection to the selected icons' URIs
 //! (`Registry::clipboard`); the desktop deletes nothing after a cut, the paster moves the files.
+//! Ctrl+V reads the selection offer and pastes it (`drop.rs`); a cut paste clears the selection.
 
 mod machine;
 
@@ -24,7 +25,7 @@ use calloop::{LoopHandle, PostAction};
 use fileops::{Intent, Registry, Transfer};
 use smithay_client_toolkit::{
     data_device_manager::{
-        DataDeviceManagerState, WritePipe,
+        DataDeviceManagerState, ReadPipe, WritePipe,
         data_device::{DataDevice, DataDeviceData, DataDeviceHandler},
         data_offer::{DataOfferHandler, DragOffer},
         data_source::{CopyPasteSource, DataSourceHandler, DragSource},
@@ -70,6 +71,8 @@ pub struct Dnd {
     /// The desktop's current selection source and its data; dropping the source destroys it.
     clipboard: Option<(CopyPasteSource, Transfer)>,
     clipboard_formats: Registry,
+    /// The data devices whose last `clipboard offer` line named an offer.
+    offered: Vec<WlDataDevice>,
     loop_handle: LoopHandle<'static, State>,
 }
 
@@ -98,6 +101,7 @@ impl Dnd {
             last_press: None,
             clipboard: None,
             clipboard_formats: Registry::clipboard(),
+            offered: Vec::new(),
             loop_handle,
         })
     }
@@ -278,7 +282,21 @@ impl DataDeviceHandler for State {
         }
     }
 
-    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    // SCTK keeps the current selection offer and destroys the replaced one.
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, data_device: &WlDataDevice) {
+        let Some(offer) = data_device
+            .data::<DataDeviceData>()
+            .and_then(DataDeviceData::selection_offer)
+        else {
+            return;
+        };
+        let mimes = offer.with_mime_types(<[String]>::to_vec);
+        println!("clipboard offer mimes={}", mimes.join(","));
+        let offered = &mut self.dnd().offered;
+        if !offered.contains(data_device) {
+            offered.push(data_device.clone());
+        }
+    }
 
     fn drop_performed(
         &mut self,
@@ -304,46 +322,134 @@ impl DataDeviceHandler for State {
         };
         let reader = offer.clone();
         let qh = qh.clone();
+        let read = self.dnd().read_all(pipe, "dnd", move |state, bytes| {
+            if let Some(bytes) = bytes {
+                let mime = dropped.mime;
+                match state.dnd().core.received(dropped, &bytes) {
+                    Some(event) => {
+                        state.dnd_event(event, &qh);
+                        reader.finish();
+                        println!("dnd finished");
+                    }
+                    None => eprintln!("dnd error undecodable mime={mime}"),
+                }
+            }
+            reader.destroy();
+        });
+        if !read {
+            offer.destroy();
+        }
+    }
+}
+
+impl Dnd {
+    /// Reads `pipe` to EOF through calloop, one read per wakeup, so it never blocks: the desktop's
+    /// own `send_request` may write the same pipe in this loop. `done` gets the bytes, or `None`
+    /// after a read error. Errors print `<prefix> error <e>`; false when the source is not inserted.
+    fn read_all(
+        &self,
+        pipe: ReadPipe,
+        prefix: &'static str,
+        done: impl FnOnce(&mut State, Option<Vec<u8>>) + 'static,
+    ) -> bool {
         let mut bytes = Vec::new();
-        let mut dropped = Some(dropped);
+        let mut done = Some(done);
         let inserted = self
-            .dnd()
             .loop_handle
             .insert_source(pipe, move |(), file, state| {
                 let mut buf = [0; 4096];
-                match (&**file).read(&mut buf) {
-                    Ok(0) => {
-                        let Some(dropped) = dropped.take() else {
-                            return PostAction::Remove;
-                        };
-                        let mime = dropped.mime;
-                        match state.dnd().core.received(dropped, &bytes) {
-                            Some(event) => {
-                                state.dnd_event(event, &qh);
-                                reader.finish();
-                                println!("dnd finished");
-                            }
-                            None => eprintln!("dnd error undecodable mime={mime}"),
-                        }
-                        reader.destroy();
-                        PostAction::Remove
-                    }
+                let read = match (&**file).read(&mut buf) {
+                    Ok(0) => Some(std::mem::take(&mut bytes)),
                     Ok(n) => {
                         bytes.extend_from_slice(&buf[..n]);
-                        PostAction::Continue
+                        return PostAction::Continue;
                     }
-                    Err(e) if e.kind() == ErrorKind::Interrupted => PostAction::Continue,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => return PostAction::Continue,
                     Err(e) => {
-                        eprintln!("dnd error {e}");
-                        reader.destroy();
-                        PostAction::Remove
+                        eprintln!("{prefix} error {e}");
+                        None
                     }
+                };
+                if let Some(done) = done.take() {
+                    done(state, read);
                 }
+                PostAction::Remove
             });
         if let Err(e) = inserted {
-            eprintln!("dnd error {}", e.error);
-            offer.destroy();
+            eprintln!("{prefix} error {}", e.error);
+            return false;
         }
+        true
+    }
+
+    /// The data device of the keyboard's seat.
+    fn device(&self, keyboard: &WlKeyboard) -> Option<&DataDevice> {
+        let seat = keyboard
+            .data::<KeyboardData<State, ()>>()
+            .map(KeyboardData::seat);
+        self.devices.iter().find(|d| Some(d.data().seat()) == seat)
+    }
+}
+
+impl State {
+    /// SCTK 0.21.1 calls `selection` only for a new offer: after each dispatch, a device whose
+    /// offer is gone had its selection cleared.
+    pub fn selection_cleared(&mut self) {
+        let Some(dnd) = self.dnd.as_mut() else {
+            return;
+        };
+        dnd.offered.retain(|device| {
+            let data = device.data::<DataDeviceData>();
+            let kept = data.is_some_and(|d| d.selection_offer().is_some());
+            if !kept {
+                println!("clipboard offer none");
+            }
+            kept
+        });
+    }
+
+    /// Ctrl+V: reads the selection of the keyboard's seat in the first known clipboard format and
+    /// pastes its entries into the desktop folder; after a cut paste it clears the selection with
+    /// the key press `serial`.
+    pub fn paste(&mut self, keyboard: &WlKeyboard, serial: u32) {
+        let dnd = self.dnd();
+        let Some(device) = dnd.device(keyboard) else {
+            eprintln!("paste error no data device");
+            return;
+        };
+        let Some(offer) = device.data().selection_offer() else {
+            println!("paste none");
+            return;
+        };
+        let mimes = offer.with_mime_types(<[String]>::to_vec);
+        let Some(&mime) = dnd.clipboard_formats.known(&mimes).first() else {
+            println!("paste reject mimes={}", mimes.join(","));
+            return;
+        };
+        println!("paste mime={mime}");
+        let pipe = match offer.receive(mime.into()) {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                eprintln!("paste error {e}");
+                return;
+            }
+        };
+        let device = device.inner().clone();
+        dnd.read_all(pipe, "paste", move |state, bytes| {
+            let Some(bytes) = bytes else {
+                return;
+            };
+            let formats = &state.dnd().clipboard_formats;
+            let Some(transfer) = formats.get(mime).and_then(|f| f.decode(&bytes)) else {
+                eprintln!("paste error undecodable mime={mime}");
+                return;
+            };
+            state.paste_files(&transfer);
+            if transfer.intent == Some(Intent::Cut) {
+                device.set_selection(None, serial);
+                println!("paste clear");
+            }
+        });
     }
 }
 
@@ -701,10 +807,7 @@ impl Dnd {
         serial: u32,
         transfer: Transfer,
     ) {
-        let seat = keyboard
-            .data::<KeyboardData<State, ()>>()
-            .map(KeyboardData::seat);
-        let Some(device) = self.devices.iter().find(|d| Some(d.data().seat()) == seat) else {
+        let Some(device) = self.device(keyboard) else {
             eprintln!("clipboard error no data device");
             return;
         };

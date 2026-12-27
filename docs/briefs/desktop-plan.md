@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M4b — paste from the clipboard
+Next: M4c — trash
 
 ## Ask
 
@@ -160,6 +160,14 @@ Follow-ups (from the [M4a Outcome](desktop-m4a-goal.md#outcome)):
 - No primary selection.
 - The clipboard ends with the desktop: no clipboard manager keeps it.
 
+Follow-ups (from the [M4b Outcome](desktop-m4b-goal.md#outcome)):
+
+- A paste name conflict skips the entry with a `File exists` warning: no unique name such as `one (copy).txt`, also not for a paste of the desktop's own copy.
+- Pasted icons take the first free cells, not the cell under the pointer (a key press has no position).
+- A cut paste clears the clipboard also when some or all moves failed (as Nautilus 51.2).
+- SCTK 0.21.1 calls `DataDeviceHandler::selection` only for a new offer: the desktop finds a cleared selection after each event loop dispatch (`State::selection_cleared`).
+- The paste copy is synchronous in the event loop (the drop `shortcut:`).
+
 ### M5 — Outputs (open)
 
 Multi-output behavior (the user decides first), compositor matrix on each installed compositor. Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: to be cut.
@@ -193,7 +201,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | [brief](desktop-m3d-goal.md) | done |
 | M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | [brief](desktop-m3e-goal.md) | done |
 | M4a | Clipboard copy and cut: Ctrl+C and Ctrl+X set the selection to the selected URIs as `x-special/gnome-copied-files` and `text/uri-list`; data-control test client | M3e | [brief](desktop-m4a-goal.md) | done |
-| M4b | Paste: Ctrl+V copies, or for `cut` moves, the clipboard's `file://` entries into the desktop folder without overwrite; a cut paste clears the selection | M4a | — | open |
+| M4b | Paste: Ctrl+V copies, or for `cut` moves, the clipboard's `file://` entries into the desktop folder without overwrite; a cut paste clears the selection | M4a | [brief](desktop-m4b-goal.md) | done |
 | M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | — | open |
 | M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | — | open |
 

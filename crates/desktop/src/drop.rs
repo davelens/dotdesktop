@@ -2,9 +2,13 @@
 //! copied (or moved) into the folder icon under the drop, else into the desktop folder, where they
 //! take the free cells from the one under the drop. The folder under an accepted drag is
 //! highlighted. An own drag dropped on the desktop moves the dragged icons to the free cells from
-//! the one under the drop; a dragged folder is no drop target for its own drag.
+//! the one under the drop; a dragged folder is no drop target for its own drag. Pasted entries
+//! (Ctrl+V) go into the desktop folder and take the first free cells.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use fileops::{Intent, Transfer};
 
 use smithay_client_toolkit::reexports::client::{
     QueueHandle, protocol::wl_data_device_manager::DndAction,
@@ -75,31 +79,63 @@ impl State {
         let mut free = positions::cells_from(icon::cell_at(pos, rows), rows)
             .filter(|cell| !taken.contains(cell));
         let moving = action.contains(DndAction::Move);
-        // shortcut: synchronous copy in the event loop, move it to a worker thread when large drops freeze the desktop
         for uri in uris {
-            let Some(path) = fileops::file_path(uri) else {
-                eprintln!("warning: drop {uri}: not a local file");
+            let Some(target) = transfer_one("drop", uri, &dest, moving) else {
                 continue;
             };
-            let (verb, done) = match moving {
-                true => ("move", fileops::move_into(&path, &dest)),
-                false => ("copy", fileops::copy_into(&path, &dest)),
-            };
-            match done {
-                Ok(target) => {
-                    println!("drop {verb} uri={uri} to={}", fileops::file_uri(&target));
-                    if folder.is_some() {
-                        continue;
-                    }
-                    let name = target.file_name().unwrap_or_default().to_string_lossy();
-                    let cell = free.next().expect("the grid has no last column");
-                    self.dropped.insert(name.into_owned(), cell);
-                }
-                Err(e) => eprintln!("warning: drop {uri}: {e}"),
+            if folder.is_some() {
+                continue;
             }
+            let name = target.file_name().unwrap_or_default().to_string_lossy();
+            let cell = free.next().expect("the grid has no last column");
+            self.dropped.insert(name.into_owned(), cell);
         }
     }
 
+    /// Copies, or for a cut moves, the URIs of `transfer` into the desktop folder; the watch gives
+    /// the new icons their saved or first free cells.
+    pub fn paste_files(&mut self, transfer: &Transfer) {
+        let moving = transfer.intent == Some(Intent::Cut);
+        let intent = match moving {
+            true => "cut",
+            false => "copy",
+        };
+        println!("paste intent={intent} uris={}", transfer.uris.len());
+        for uri in &transfer.uris {
+            transfer_one("paste", uri, &self.desktop, moving);
+        }
+    }
+}
+
+/// Copies or moves the entry of `uri` into `dest`, without overwrite; prints
+/// `<prefix> <copy|move> uri=… to=…` or a `warning: <prefix> <uri>: …` line. The target path on
+/// success.
+fn transfer_one(prefix: &str, uri: &str, dest: &Path, moving: bool) -> Option<PathBuf> {
+    let Some(path) = fileops::file_path(uri) else {
+        eprintln!("warning: {prefix} {uri}: not a local file");
+        return None;
+    };
+    // shortcut: synchronous copy in the event loop, move it to a worker thread when large drops freeze the desktop
+    let (verb, done) = match moving {
+        true => ("move", fileops::move_into(&path, dest)),
+        false => ("copy", fileops::copy_into(&path, dest)),
+    };
+    match done {
+        Ok(target) => {
+            println!(
+                "{prefix} {verb} uri={uri} to={}",
+                fileops::file_uri(&target)
+            );
+            Some(target)
+        }
+        Err(e) => {
+            eprintln!("warning: {prefix} {uri}: {e}");
+            None
+        }
+    }
+}
+
+impl State {
     /// No file operation: the icons of `uris` take the free cells from the one under `pos`.
     fn move_icons(&mut self, uris: &[String], pos: (i32, i32)) {
         let rows = icon::grid_rows(self.height);

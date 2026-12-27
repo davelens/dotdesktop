@@ -17,10 +17,11 @@ bus_pid=
 band_pid=
 drop_pid=
 drag_pid=
+clip_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $band_pid $drop_pid $drag_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
+  for pid in $band_pid $drop_pid $drag_pid $clip_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -1219,6 +1220,125 @@ clip_lines "$mark"
 clip_get 4
 [[ $clip_out == "client clip none" ]] || fail "clipboard cancel: clip client: $clip_out"
 echo "smoke: clipboard cancel ok"
+
+# Paste: Ctrl+V copies or moves only $tmp/src entries into $tmp/desktop. The first free cells are
+# (0, 2), (1, 0) and (1, 1). The desktop keeps keyboard focus; the selection is empty.
+printf p1 >"$tmp/src/p1.txt"
+printf p2 >"$tmp/src/p2.txt"
+printf p3 >"$tmp/src/p3.txt"
+paste_grid=("0 0 $first" "0 1 Folder" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" "4 1 three.txt"
+  "6 4 dir")
+txt="size=64 mime=text/plain icon=$text_icon"
+label_p1=()
+label_p2=()
+label_p3=()
+if [[ $labels -gt 0 ]]; then
+  label_p1=('^label x=16 y=312 w=96 h=[0-9]+ lines=1 elided=no name=p1\.txt$')
+  label_p2=('^label x=112 y=92 w=96 h=[0-9]+ lines=1 elided=no name=p2\.txt$')
+  label_p3=('^label x=112 y=202 w=96 h=[0-9]+ lines=1 elided=no name=p3\.txt$')
+fi
+# clip_set <step> <mime> <text>: the clip client holds the selection for 3 s in the background;
+# waits for the desktop's offer line.
+clip_set() {
+  local m
+  m=$(wc -l <"$tmp/run.log")
+  timeout 10 "$clip" --set "$2" "$3" 3000 >"$tmp/client-paste-$1.log" 2>&1 &
+  clip_pid=$!
+  after "$m" "^clipboard offer mimes=$2\$" || fail "paste $1: no 'clipboard offer mimes=$2'"
+}
+# clip_wait <step>: the background clip client exits 0.
+clip_wait() {
+  local status=0
+  wait "$clip_pid" || status=$?
+  clip_pid=
+  [[ $status -eq 0 ]] || fail "paste $1: clip client exit $status"
+  sed 's/^/smoke: run: /' "$tmp/client-paste-$1.log"
+}
+# paste_lines <n>: the paste and clipboard lines after line <n>.
+paste_lines() {
+  tail -n +$(($1 + 1)) "$tmp/run.log" | sed -n 's/^\(paste \|warning: paste \|clipboard \)/smoke: run: &/p'
+}
+
+keys 10 1 ctrl+v
+after "$mark" '^paste none$' || fail "paste none: no 'paste none'"
+logged "$mark" "key action=paste"
+quiet_after "$mark" '^paste mime='
+paste_lines "$mark"
+echo "smoke: paste none ok"
+
+clip_set reject text/plain hello
+keys 11 1 ctrl+v
+after "$mark" '^paste reject mimes=text/plain$' || fail "paste reject: no 'paste reject'"
+logged "$mark" "key action=paste"
+quiet_after "$mark" '^paste mime='
+clip_wait reject
+! grep -q '^client clip sent' "$tmp/client-paste-reject.log" || fail "paste reject: the desktop read the selection"
+paste_lines "$mark"
+echo "smoke: paste reject ok"
+
+# Backslash pairs literal: the clip client turns them into CR and LF.
+clip_set copy text/uri-list "file://$tmp/src/p1.txt\\r\\nfile://$tmp/src/p2.txt\\r\\n"
+keys 12 1 ctrl+v
+expect_after "$mark" "watch entries=9" \
+  "icon x=32 y=244 $txt uri=file://$tmp/desktop/p1.txt" "${label_p1[@]}" \
+  "icon x=128 y=24 $txt uri=file://$tmp/desktop/p2.txt" "${label_p2[@]}" \
+  "icons=9 rasters=2 labels=$((labels > 0 ? 9 : 0))"
+in_order "$mark" "key action=paste" "paste mime=text/uri-list" "paste intent=copy uris=2" \
+  "paste copy uri=file://$tmp/src/p1.txt to=file://$tmp/desktop/p1.txt" \
+  "paste copy uri=file://$tmp/src/p2.txt to=file://$tmp/desktop/p2.txt"
+after "$mark" '^positions saved=9$' || fail "paste copy: no 'positions saved=9'"
+expect_positions "0 0 $first" "0 1 Folder" "0 2 p1.txt" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" \
+  "1 0 p2.txt" "4 1 three.txt" "6 4 dir"
+[[ $(cat "$tmp/desktop/p1.txt") == p1 && $(cat "$tmp/desktop/p2.txt") == p2 ]] || fail "paste copy: copies differ"
+[[ -f $tmp/src/p1.txt && -f $tmp/src/p2.txt ]] || fail "paste copy: a source is gone"
+quiet_after "$mark" '^paste clear$'
+clip_wait copy
+grep -qxF "client clip sent mime=text/uri-list" "$tmp/client-paste-copy.log" || fail "paste copy: no 'client clip sent'"
+! grep -qxF "client clip cancelled" "$tmp/client-paste-copy.log" || fail "paste copy: selection cleared"
+paste_lines "$mark"
+echo_run "$mark"
+echo "smoke: paste copy ok"
+
+clip_set cut x-special/gnome-copied-files "cut\\nfile://$tmp/src/p3.txt\\nfile://$tmp/src/missing.txt"
+keys 13 1 ctrl+v
+expect_after "$mark" "watch entries=10" \
+  "icon x=128 y=134 $txt uri=file://$tmp/desktop/p3.txt" "${label_p3[@]}" \
+  "icons=10 rasters=2 labels=$((labels > 0 ? 10 : 0))"
+after "$mark" '^clipboard offer none$' || fail "paste cut: no 'clipboard offer none'"
+in_order "$mark" "key action=paste" "paste mime=x-special/gnome-copied-files" "paste intent=cut uris=2" \
+  "paste move uri=file://$tmp/src/p3.txt to=file://$tmp/desktop/p3.txt" \
+  "warning: paste file://$tmp/src/missing.txt: No such file or directory (os error 2)" \
+  "paste clear" "clipboard offer none"
+after "$mark" '^positions saved=10$' || fail "paste cut: no 'positions saved=10'"
+expect_positions "0 0 $first" "0 1 Folder" "0 2 p1.txt" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" \
+  "1 0 p2.txt" "1 1 p3.txt" "4 1 three.txt" "6 4 dir"
+[[ ! -e $tmp/src/p3.txt && $(cat "$tmp/desktop/p3.txt") == p3 ]] || fail "paste cut: files differ"
+clip_wait cut
+grep -qxF "client clip sent mime=x-special/gnome-copied-files" "$tmp/client-paste-cut.log" ||
+  fail "paste cut: no 'client clip sent'"
+grep -qxF "client clip cancelled" "$tmp/client-paste-cut.log" || fail "paste cut: no 'client clip cancelled'"
+clip_get 5
+[[ $clip_out == "client clip none" ]] || fail "paste cut: clip client: $clip_out"
+paste_lines "$mark"
+echo_run "$mark"
+echo "smoke: paste cut ok"
+
+keys 14 1 click:64:606 ctrl+c ctrl+v
+after "$mark" "^warning: paste file://$tmp/desktop/one\.txt: " || fail "paste own: no warning"
+in_order "$mark" "clipboard set intent=copy uris=1" \
+  "clipboard offer mimes=x-special/gnome-copied-files,text/uri-list" "key action=paste" \
+  "paste mime=x-special/gnome-copied-files" "paste intent=copy uris=1" \
+  "warning: paste file://$tmp/desktop/one.txt: File exists (os error 17)"
+logged "$mark" "clipboard send mime=x-special/gnome-copied-files"
+quiet_after "$mark" '^(watch entries=|paste copy|paste move)'
+[[ $(cat "$tmp/desktop/one.txt") == one ]] || fail "paste own: one.txt changed"
+paste_lines "$mark"
+mark=$(wc -l <"$tmp/run.log")
+rm "$tmp/desktop/p1.txt" "$tmp/desktop/p2.txt" "$tmp/desktop/p3.txt"
+after "$mark" '^icons=7 ' || fail "paste own: no 'icons=7'"
+after "$mark" '^positions saved=7$' || fail "paste own: no 'positions saved=7'"
+expect_positions "${paste_grid[@]}"
+echo "smoke: paste own ok"
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
