@@ -149,6 +149,18 @@ impl DesktopIcon {
         highlight.surface.destroy();
     }
 
+    /// Shows `buffer` on the label surface, or the icon's own label for `None`; sync mode: the
+    /// parent's next commit applies it. Nothing without a label.
+    pub fn show_label(&self, buffer: Option<&WlBuffer>) {
+        let (Some(label), Some((_, own))) = (&self.label, &self.label_parts) else {
+            return;
+        };
+        label.attach(Some(buffer.unwrap_or(own)), 0, 0);
+        label.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        label.commit();
+        self.surface.commit();
+    }
+
     /// Sync mode: the parent's next commit applies it.
     pub fn set_position(&mut self, (x, y): (i32, i32)) {
         self.subsurface.set_position(x, y);

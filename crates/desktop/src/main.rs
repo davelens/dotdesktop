@@ -5,6 +5,7 @@ mod label;
 mod open;
 mod platform;
 mod raster;
+mod rename;
 mod select;
 
 use std::{
@@ -223,6 +224,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         dnd,
         ctrl: false,
         cursor: None,
+        edit: None,
         children: Vec::new(),
         configured: false,
         probe,
@@ -347,6 +349,8 @@ struct State {
     ctrl: bool,
     /// The URI of the cursor icon: where arrow keys start.
     cursor: Option<String>,
+    /// The open label edit (F2).
+    edit: Option<rename::Edit>,
     /// Started apps until they exit; still-running apps are not killed at exit.
     children: Vec<Child>,
     configured: bool,
@@ -376,7 +380,13 @@ impl State {
                 kept.insert(icon.entry.clone(), icon);
             } else {
                 println!("remove uri={}", icon.uri);
+                let uri = icon.uri.clone();
                 icon.destroy();
+                // A later draw would attach to the destroyed label surface.
+                if let Some(edit) = self.edit.take_if(|edit| edit.uri == uri) {
+                    println!("rename cancel uri={uri}");
+                    edit.destroy();
+                }
             }
         }
         // Font bytes live only until the new labels are drawn.
@@ -608,7 +618,7 @@ impl ProvidesRegistryState for State {
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpSinglePixelBufferManagerV1);
-// Background, icon and highlight buffers are never written after creation, so `release` needs no action.
+// Background, icon, highlight, label and edit buffers are never written after creation, so `release` needs no action.
 delegate_noop!(State: ignore WlBuffer);
 delegate_registry!(State);
 smithay_client_toolkit::delegate_dispatch2!(State);

@@ -591,7 +591,7 @@ keys() {
   [[ $status -eq 0 ]] || fail "keys step $n: client exit $status"
   grep -qxF "client keys sent" "$tmp/client-keys$n.log" || fail "keys step $n: no 'client keys sent'"
   for _ in $(seq 100); do
-    sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(key |select |unselect |selected=|open )' || true)
+    sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(key |select |unselect |selected=|open |rename |warning: rename )' || true)
     [[ $(grep -c . <<<"$sel") -ge $count ]] && break
     sleep 0.1
   done
@@ -636,6 +636,68 @@ done
 echo "smoke: keys open ok"
 grep -q '^keyboard enter$' "$tmp/run.log" || fail "no 'keyboard enter' line"
 grep -nE '^(keyboard (enter|leave)|key action=)' "$tmp/run.log" | sed 's/^/smoke: run: /'
+
+# Rename: F2 edits the label of the one selected icon in place. b.txt and notes.qqq are selected
+# (keys step 4). (109, 94) is local (93, 2) of the b.txt label: the edit look's top and right pad,
+# transparent in the normal label.
+if [[ $labels -gt 0 ]]; then
+  a_uri=file://$tmp/desktop/anotes.qqq
+  keys 5 13 f2 escape down f2 home type:x
+  expect_sel "rename edit" "key action=rename" "rename skip selected=2" "key action=clear" \
+    "unselect uri=$b_uri" "unselect uri=$notes_uri" "selected=0" "key action=down" \
+    "select uri=$b_uri" "selected=1" "key action=rename" \
+    "rename start uri=$b_uri text=b.txt caret=5" "rename edit text=b.txt caret=0" \
+    "rename edit text=xb.txt caret=1"
+  pixels 109 94 ffffff
+  echo "smoke: rename edit ok"
+
+  keys 6 1 escape
+  expect_sel "rename cancel" "rename cancel uri=$b_uri"
+  [[ -f $tmp/desktop/b.txt && ! -e $tmp/desktop/xb.txt ]] || fail "rename cancel: files changed"
+  pixels 109 94 $highlight
+  echo "smoke: rename cancel ok"
+
+  keys 7 17 f2 backspace backspace backspace backspace backspace type:notes.qqq enter
+  want=("key action=rename" "rename start uri=$b_uri text=b.txt caret=5")
+  for n in 4 3 2 1 0; do
+    text=b.txt
+    want+=("rename edit text=${text:0:n} caret=$n")
+  done
+  text=notes.qqq
+  for n in $(seq ${#text}); do
+    want+=("rename edit text=${text:0:n} caret=$n")
+  done
+  want+=("warning: rename $b_uri to notes.qqq: File exists (os error 17)")
+  expect_sel "rename exists" "${want[@]}"
+  [[ -f $tmp/desktop/b.txt && -f $tmp/desktop/notes.qqq && ! -s $tmp/desktop/notes.qqq ]] ||
+    fail "rename exists: files changed"
+  echo "smoke: rename exists ok"
+
+  keys 8 5 home type:a enter
+  expect_sel "rename" "rename edit text=notes.qqq caret=0" "rename edit text=anotes.qqq caret=1" \
+    "rename uri=$b_uri to=$a_uri" "select uri=$a_uri" "selected=1"
+  expect_after "$mark" "remove uri=$b_uri" \
+    "icon x=32 y=24 size=64 mime=application/octet-stream icon=none uri=$a_uri" \
+    '^label x=16 y=92 w=96 h=[0-9]+ lines=1 elided=no name=anotes\.qqq$' \
+    "icons=5 rasters=2 labels=5"
+  [[ -f $tmp/desktop/anotes.qqq && ! -e $tmp/desktop/b.txt ]] || fail "rename: files differ"
+  after "$mark" '^watch entries=5$' || fail "rename: no 'watch entries=5'"
+  removes=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -c '^remove ' || true)
+  [[ $removes -eq 1 ]] || fail "rename: $removes remove lines"
+  pixels 64 56 3584e4 109 94 $highlight
+  echo "smoke: rename ok"
+
+  keys 9 6 f2 type:z click:600:400
+  expect_sel "rename press cancel" "key action=rename" \
+    "rename start uri=$a_uri text=anotes.qqq caret=10" "rename edit text=anotes.qqqz caret=11" \
+    "rename cancel uri=$a_uri" "unselect uri=$a_uri" "selected=0"
+  [[ -f $tmp/desktop/anotes.qqq && ! -e $tmp/desktop/anotes.qqqz ]] ||
+    fail "rename press cancel: files changed"
+  pixels 109 94 000000
+  echo "smoke: rename press cancel ok"
+else
+  echo "smoke: skip rename check (fc-match not found)"
+fi
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"

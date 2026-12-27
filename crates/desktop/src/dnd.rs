@@ -389,6 +389,8 @@ impl PointerHandler for State {
                     serial,
                     time,
                 } => {
+                    // Also a press on the edited label: no mouse caret.
+                    self.rename_cancel();
                     let hit = self.icons.iter().position(|icon| {
                         icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
                     });

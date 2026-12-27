@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M2d — rename
+Next: M2e — saved positions
 
 ## Ask
 
@@ -99,6 +99,16 @@ Follow-ups (from the [M2c Outcome](desktop-m2c-goal.md#outcome)):
 - Keyboards exist only with `wl_data_device_manager` (the seat is bound only with `Dnd`), the same gap as the M1e pointer follow-up.
 - RSS cost of the keymap, the xkb state and the compose table: `rss_kb` 13244 – 13384 against 12652 – 12820 in M2b (approximately +550 KB, debug build). Load the compose table only at the first rename (M2d) when the memory matters.
 
+Follow-ups (from the [M2d Outcome](desktop-m2d-goal.md#outcome)):
+
+- No text selection and no stem preselect: F2 puts the caret at the end of the whole name (Nautilus selects the stem).
+- No mouse caret and no clipboard in the edit: a press cancels it; no Ctrl+C, Ctrl+V or primary selection.
+- The editor moves and deletes by chars, not grapheme clusters: a combining mark or an emoji sequence takes more than one Backspace.
+- No IME (`zwp_text_input_v3`): plain keyboard input with xkb compose only.
+- No `RENAME_NOREPLACE` fallback: on a filesystem without it, rename gives an error (`EINVAL`) and the edit stays open.
+- No batch rename: F2 with more than one selected icon does nothing (`rename skip`).
+- The font bytes are freed after an edit, but glibc keeps them in the heap after its dynamic mmap threshold has risen (the first font free in `sync`): `rss_kb` 13920 – 14796 against 13244 – 13384 in M2c. Map the font file (file-backed pages) instead of a heap read when the memory matters.
+
 ### M3 — Drag and drop (open)
 
 dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: to be cut.
@@ -132,7 +142,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M2a | Click selection: a left press on an icon selects only it, a press on the empty desktop clears it; a highlight subsurface below each selected icon (shared 1×1 buffer, scaled by a viewport) | M1f | [brief](desktop-m2a-goal.md) | done |
 | M2b | Rubber band: a left press and drag on the empty desktop shows one rectangle subsurface (destroyed after) and selects the icons it touches; a press on an icon of a multi-selection keeps it | M2a | [brief](desktop-m2b-goal.md) | done |
 | M2c | Keyboard: layer keyboard interactivity `on_demand`; arrow keys move the selection, Enter opens, Escape clears, Ctrl+A selects all, Ctrl+click toggles; test client with `zwp_virtual_keyboard_v1` | M2b | [brief](desktop-m2c-goal.md) | done |
-| M2d | Rename: F2 on one selected icon edits its label in place; Enter renames the file in the desktop folder without overwrite, Escape cancels; no IME | M2c | — | open |
+| M2d | Rename: F2 on one selected icon edits its label in place; Enter renames the file in the desktop folder without overwrite, Escape cancels; no IME | M2c | [brief](desktop-m2d-goal.md) | done |
 | M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | — | open |
 
 ## Done when

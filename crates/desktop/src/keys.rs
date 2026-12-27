@@ -1,5 +1,6 @@
 //! Keyboard: the layer surface takes keyboard focus on demand (a click on it). Arrow keys move
-//! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all. No key
+//! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all, F2 starts a
+//! label edit (`rename.rs`); while it is open, every key goes to the edit only. No key
 //! repeat: SCTK repeats only with `get_keyboard_with_repeat` or a `wl_keyboard` version 10
 //! compositor.
 
@@ -13,6 +14,7 @@ use smithay_client_toolkit::{
 
 use crate::{
     State,
+    rename::edit_action,
     select::{Dir, arrow_target, band_changes, press_changes},
 };
 
@@ -25,6 +27,7 @@ pub enum KeyAction {
     Open,
     Clear,
     SelectAll,
+    Rename,
 }
 
 /// Keysyms, not keycodes: Ctrl+A follows the layout (on AZERTY the `a` key is evdev `KEY_Q`).
@@ -37,6 +40,7 @@ pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
         Keysym::Return | Keysym::KP_Enter => Some(KeyAction::Open),
         Keysym::Escape => Some(KeyAction::Clear),
         Keysym::a | Keysym::A if ctrl => Some(KeyAction::SelectAll),
+        Keysym::F2 => Some(KeyAction::Rename),
         _ => None,
     }
 }
@@ -64,6 +68,7 @@ impl State {
                 let all = vec![true; selected.len()];
                 return self.apply_changes(band_changes(&selected, &all), qh);
             }
+            KeyAction::Rename => return self.rename_start(qh),
         };
         let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
         if let Some(t) = arrow_target(&selected, self.cursor_index(), &positions, dir) {
@@ -107,6 +112,12 @@ impl KeyboardHandler for State {
         _: u32,
         event: KeyEvent,
     ) {
+        if self.edit.is_some() {
+            if let Some(action) = edit_action(event.keysym, event.utf8.as_deref(), self.ctrl) {
+                self.rename_key(action, qh);
+            }
+            return;
+        }
         let Some(action) = key_action(event.keysym, self.ctrl) else {
             return;
         };
@@ -118,6 +129,7 @@ impl KeyboardHandler for State {
             KeyAction::Open => "open",
             KeyAction::Clear => "clear",
             KeyAction::SelectAll => "select-all",
+            KeyAction::Rename => "rename",
         };
         println!("key action={name}");
         self.key(action, qh);
@@ -169,7 +181,6 @@ mod tests {
         assert_eq!(key_action(Keysym::a, true), Some(KeyAction::SelectAll));
         assert_eq!(key_action(Keysym::A, true), Some(KeyAction::SelectAll));
         assert_eq!(key_action(Keysym::a, false), None);
-        // F2 is rename (M2d).
-        assert_eq!(key_action(Keysym::F2, false), None);
+        assert_eq!(key_action(Keysym::F2, false), Some(KeyAction::Rename));
     }
 }

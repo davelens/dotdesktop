@@ -1,8 +1,8 @@
 //! Icon labels: the file name in white with a shadow, wrapped to two lines, drawn with ab_glyph.
 
-use std::{path::PathBuf, process::Command};
+use std::{ops::Range, path::PathBuf, process::Command};
 
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontRef, PxScale, PxScaleFont, ScaleFont, point};
 
 /// Label buffer width: the grid cell width.
 pub const WIDTH: u32 = 96;
@@ -11,6 +11,8 @@ const SCALE: f32 = 13.0;
 const MAX_LINES: usize = 2;
 const SHADOW_ALPHA: f32 = 0.6;
 const ELLIPSIS: char = '…';
+/// Edit look: white space on each side of the text; `WIDTH - 2 * EDIT_PAD` is `MAX_TEXT`.
+const EDIT_PAD: u32 = 3;
 
 /// The font file of fontconfig's `sans-serif`, through `fc-match` in a child process.
 pub fn find_font() -> Option<PathBuf> {
@@ -43,17 +45,7 @@ pub struct Label {
 
 pub fn render(font: &FontRef, name: &str) -> Label {
     let scaled = font.as_scaled(PxScale::from(SCALE));
-    let width = |s: &str| {
-        let mut prev = None;
-        s.chars()
-            .map(|c| {
-                let id = scaled.glyph_id(c);
-                let kern = prev.map_or(0.0, |p| scaled.kern(p, id));
-                prev = Some(id);
-                kern + scaled.h_advance(id)
-            })
-            .sum::<f32>()
-    };
+    let width = |s: &str| advance(&scaled, s.chars());
     let (lines, elided) = layout(name, MAX_TEXT, width);
     let line_height = scaled.height() + scaled.line_gap();
     // +1: room for the shadow.
@@ -61,29 +53,9 @@ pub fn render(font: &FontRef, name: &str) -> Label {
     let (w, h) = (WIDTH as usize, height as usize);
     let mut coverage = vec![0f32; w * h];
     for (i, line) in lines.iter().enumerate() {
-        let mut x = ((WIDTH as f32 - width(line)) / 2.0).max(0.0).floor();
+        let x = ((WIDTH as f32 - width(line)) / 2.0).max(0.0).floor();
         let baseline = scaled.ascent() + i as f32 * line_height;
-        let mut prev = None;
-        for c in line.chars() {
-            let mut glyph = scaled.scaled_glyph(c);
-            if let Some(p) = prev {
-                x += scaled.kern(p, glyph.id);
-            }
-            prev = Some(glyph.id);
-            glyph.position = point(x, baseline);
-            x += scaled.h_advance(glyph.id);
-            let Some(outline) = font.outline_glyph(glyph) else {
-                continue;
-            };
-            let min = outline.px_bounds().min;
-            outline.draw(|gx, gy, c| {
-                let (px, py) = (min.x as i32 + gx as i32, min.y as i32 + gy as i32);
-                if (0..w as i32).contains(&px) && (0..h as i32).contains(&py) {
-                    let cell = &mut coverage[py as usize * w + px as usize];
-                    *cell = (*cell + c).min(1.0);
-                }
-            });
-        }
+        draw_line(&scaled, line.chars(), (x, baseline), &mut coverage);
     }
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
@@ -101,6 +73,93 @@ pub fn render(font: &FontRef, name: &str) -> Label {
         height,
         lines: lines.len(),
         elided,
+    }
+}
+
+/// The edit look of a label: black left-aligned text and a 1 px caret on opaque white, wrapped
+/// by chars without a line limit.
+pub fn render_edit(font: &FontRef, chars: &[char], caret: usize) -> Label {
+    let scaled = font.as_scaled(PxScale::from(SCALE));
+    let width = |s: &[char]| advance(&scaled, s.iter().copied());
+    let lines = wrap(chars, MAX_TEXT, width);
+    let line_height = scaled.height() + scaled.line_gap();
+    let pad = EDIT_PAD as f32;
+    let height = EDIT_PAD * 2 + (lines.len() as f32 * line_height).ceil() as u32;
+    let (w, h) = (WIDTH as usize, height as usize);
+    let mut coverage = vec![0f32; w * h];
+    for (i, line) in lines.iter().enumerate() {
+        let baseline = pad + scaled.ascent() + i as f32 * line_height;
+        draw_line(
+            &scaled,
+            chars[line.clone()].iter().copied(),
+            (pad, baseline),
+            &mut coverage,
+        );
+    }
+    let (i, line) = (lines.iter().enumerate())
+        .rfind(|(_, line)| line.start <= caret)
+        .expect("wrap gives at least one line");
+    let x = ((pad + width(&chars[line.start..caret])) as usize).min(w - 1);
+    let top = pad + i as f32 * line_height;
+    for y in top as usize..((top + line_height).ceil() as usize).min(h) {
+        coverage[y * w + x] = 1.0;
+    }
+    let pixels = (coverage.iter())
+        .flat_map(|&c| {
+            let v = (255.0 * (1.0 - c)).round() as u8;
+            [v, v, v, 255]
+        })
+        .collect();
+    Label {
+        pixels,
+        height,
+        lines: lines.len(),
+        elided: false,
+    }
+}
+
+/// The advance width of `chars` with kerning.
+fn advance(scaled: &PxScaleFont<&FontRef>, chars: impl Iterator<Item = char>) -> f32 {
+    let mut prev = None;
+    chars
+        .map(|c| {
+            let id = scaled.glyph_id(c);
+            let kern = prev.map_or(0.0, |p| scaled.kern(p, id));
+            prev = Some(id);
+            kern + scaled.h_advance(id)
+        })
+        .sum()
+}
+
+/// Adds the glyph coverage of one line that starts at `(x, baseline)` to `coverage`, `WIDTH` wide.
+fn draw_line(
+    scaled: &PxScaleFont<&FontRef>,
+    chars: impl Iterator<Item = char>,
+    (mut x, baseline): (f32, f32),
+    coverage: &mut [f32],
+) {
+    let w = WIDTH as usize;
+    let h = coverage.len() / w;
+    let mut prev = None;
+    for c in chars {
+        let mut glyph = scaled.scaled_glyph(c);
+        if let Some(p) = prev {
+            x += scaled.kern(p, glyph.id);
+        }
+        prev = Some(glyph.id);
+        glyph.position = point(x, baseline);
+        x += scaled.h_advance(glyph.id);
+        let Some(outline) = scaled.font.outline_glyph(glyph) else {
+            continue;
+        };
+        let min = outline.px_bounds().min;
+        outline.draw(|gx, gy, c| {
+            let (px, py) = (min.x as i32 + gx as i32, min.y as i32 + gy as i32);
+            if (0..w as i32).contains(&px) && (0..h as i32).contains(&py) {
+                let cell = &mut coverage[py as usize * w + px as usize];
+                *cell = (*cell + c).min(1.0);
+            }
+        });
     }
 }
 
@@ -156,9 +215,26 @@ fn layout(text: &str, max: f32, width: impl Fn(&str) -> f32) -> (Vec<String>, bo
     (lines, true)
 }
 
+/// Edit lines: each one the longest prefix of the rest that fits `max`, at least one char; no
+/// break at spaces and no char dropped, so each caret index has one place. Empty text: `[0..0]`.
+fn wrap(chars: &[char], max: f32, width: impl Fn(&[char]) -> f32) -> Vec<Range<usize>> {
+    let mut lines = vec![];
+    let mut start = 0;
+    while start < chars.len() || lines.is_empty() {
+        let rest = &chars[start..];
+        let n = (2..=rest.len())
+            .take_while(|&n| width(&rest[..n]) <= max)
+            .last()
+            .unwrap_or(rest.len().min(1));
+        lines.push(start..start + n);
+        start += n;
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{compose, layout};
+    use super::{compose, layout, wrap};
 
     fn lay(text: &str) -> (Vec<String>, bool) {
         layout(text, 90.0, |s| 10.0 * s.chars().count() as f32)
@@ -198,6 +274,16 @@ mod tests {
     #[test]
     fn control_chars_become_spaces() {
         assert_eq!(lay("a\nb").0, ["a b"]);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn wrap_edit_lines() {
+        let wrap10 = |chars: &[char]| wrap(chars, 90.0, |s| 10.0 * s.len() as f32);
+        assert_eq!(wrap10(&['x'; 20]), [0..9, 9..18, 18..20]);
+        assert_eq!(wrap10(&[]), [0..0]);
+        let chars: Vec<char> = "ab cd".chars().collect();
+        assert_eq!(wrap10(&chars), [0..5]);
     }
 
     #[test]

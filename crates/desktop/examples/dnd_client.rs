@@ -9,7 +9,8 @@
 //! moves to each further point, holds `hold_ms` and releases. Exit: 0 after the release, 2 on a
 //! setup error.
 //! Keys: `dnd_client --keys <step>...` types through a virtual keyboard with a fixed `us` keymap.
-//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `ctrl+a`, `ctrl+click:<x>:<y>`. Exit:
+//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `ctrl+a`,
+//! `ctrl+click:<x>:<y>`, `click:<x>:<y>` and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
 //! 0 after the steps, 2 on a setup error.
 
 use std::{
@@ -79,10 +80,14 @@ use smithay_client_toolkit::{
 const BTN_LEFT: u32 = 0x110;
 // evdev key codes (linux/input-event-codes.h).
 const KEY_ESC: u32 = 1;
+const KEY_BACKSPACE: u32 = 14;
 const KEY_ENTER: u32 = 28;
 const KEY_LEFTCTRL: u32 = 29;
 const KEY_A: u32 = 30;
+const KEY_F2: u32 = 60;
+const KEY_HOME: u32 = 102;
 const KEY_UP: u32 = 103;
+const KEY_DOT: u32 = 52;
 const KEY_LEFT: u32 = 105;
 const KEY_RIGHT: u32 = 106;
 const KEY_DOWN: u32 = 108;
@@ -109,7 +114,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
         eprintln!(
-            "       dnd_client --keys <up|down|left|right|enter|escape|ctrl+a|ctrl+click:<x>:<y>>..."
+            "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|ctrl+a|"
+        );
+        eprintln!(
+            "                          ctrl+click:<x>:<y>|click:<x>:<y>|type:<[a-z0-9.]+>>..."
         );
         return Ok(ExitCode::from(2));
     };
@@ -210,13 +218,32 @@ enum Mode {
     Keys,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum KeyStep {
     /// A press and release of this evdev key code.
     Key(u32),
+    /// A press and release of each evdev key code, in order.
+    Type(Vec<u32>),
     CtrlA,
     /// A left click at this output position with Control held.
     CtrlClick(u32, u32),
+    /// A left click at this output position.
+    Click(u32, u32),
+}
+
+/// The `us` evdev key code of `c`.
+fn char_code(c: char) -> Option<u32> {
+    const ROWS: [(&str, u32); 4] = [
+        ("1234567890", 2),
+        ("qwertyuiop", 16),
+        ("asdfghjkl", 30),
+        ("zxcvbnm", 44),
+    ];
+    if c == '.' {
+        return Some(KEY_DOT);
+    }
+    ROWS.iter()
+        .find_map(|(row, first)| Some(first + row.find(c)? as u32))
 }
 
 fn key_step(arg: &str) -> Option<KeyStep> {
@@ -227,10 +254,25 @@ fn key_step(arg: &str) -> Option<KeyStep> {
         "right" => KEY_RIGHT,
         "enter" => KEY_ENTER,
         "escape" => KEY_ESC,
+        "f2" => KEY_F2,
+        "home" => KEY_HOME,
+        "backspace" => KEY_BACKSPACE,
         "ctrl+a" => return Some(KeyStep::CtrlA),
         _ => {
-            let (x, y) = arg.strip_prefix("ctrl+click:")?.split_once(':')?;
-            return Some(KeyStep::CtrlClick(x.parse().ok()?, y.parse().ok()?));
+            if let Some(text) = arg.strip_prefix("type:") {
+                let codes = text.chars().map(char_code).collect::<Option<Vec<_>>>()?;
+                return (!codes.is_empty()).then_some(KeyStep::Type(codes));
+            }
+            let point = |rest: &str| -> Option<(u32, u32)> {
+                let (x, y) = rest.split_once(':')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            };
+            if let Some(rest) = arg.strip_prefix("click:") {
+                let (x, y) = point(rest)?;
+                return Some(KeyStep::Click(x, y));
+            }
+            let (x, y) = point(arg.strip_prefix("ctrl+click:")?)?;
+            return Some(KeyStep::CtrlClick(x, y));
         }
     };
     Some(KeyStep::Key(code))
@@ -521,6 +563,16 @@ impl Client {
             KeyStep::Key(code) => {
                 key(code, 1);
                 key(code, 0);
+            }
+            KeyStep::Type(codes) => {
+                for code in codes {
+                    key(code, 1);
+                    key(code, 0);
+                }
+            }
+            KeyStep::Click(x, y) => {
+                self.move_to((x, y));
+                self.click();
             }
             KeyStep::CtrlA => {
                 key(KEY_LEFTCTRL, 1);
