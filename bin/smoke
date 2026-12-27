@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Smoke test in a private headless Sway. Rules: docs/memory/safety.md.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SWAY_BIN=${SWAY_BIN:-sway}
+if ! command -v "$SWAY_BIN" >/dev/null; then
+  echo "smoke: skip (sway not found)"
+  exit 0
+fi
+
+tmp=$(mktemp -d)
+sway_pid=
+desk_pid=
+
+cleanup() {
+  # Only the PIDs this script started.
+  for pid in $desk_pid $sway_pid; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "smoke: FAIL: $*" >&2
+  for log in "$tmp"/*.log; do
+    echo "--- $log" >&2
+    tail -n 20 "$log" >&2
+  done
+  exit 1
+}
+
+# wait_for <file> <pattern>: wait up to 10 s for an extended regex in a file.
+wait_for() {
+  for _ in $(seq 100); do
+    grep -qE "$2" "$1" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+cargo build --quiet
+bin=target/debug/dotdesktop
+
+# -V: the socket name is an INFO log line.
+env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY \
+  WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+  "$SWAY_BIN" -V -c tests/smoke/sway.conf >"$tmp/sway.log" 2>&1 &
+sway_pid=$!
+
+pattern="Running compositor on wayland display '[^']+'"
+wait_for "$tmp/sway.log" "$pattern" || fail "sway did not start"
+display=$(grep -oE "$pattern" "$tmp/sway.log" | head -n 1 | cut -d"'" -f2)
+unset DISPLAY
+export WAYLAND_DISPLAY=$display
+SWAYSOCK=$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$sway_pid.sock
+export SWAYSOCK
+echo "smoke: headless sway on $WAYLAND_DISPLAY"
+
+status=0
+timeout 10 "$bin" --probe >"$tmp/probe.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "probe exit $status"
+for line in \
+  "compositor=sway" \
+  "capability single_pixel_buffer=yes" \
+  "capability viewporter=yes" \
+  "background=SinglePixel" \
+  "configured 1280x720"; do
+  grep -qxF "$line" "$tmp/probe.log" || fail "probe lacks '$line'"
+done
+sed 's/^/smoke: probe: /' "$tmp/probe.log"
+
+"$bin" >"$tmp/run.log" 2>&1 &
+desk_pid=$!
+wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
+echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
+kill -TERM "$desk_pid"
+status=0
+wait "$desk_pid" || status=$?
+desk_pid=
+[[ $status -eq 0 ]] || fail "exit $status after SIGTERM"
+
+echo "smoke: ok"

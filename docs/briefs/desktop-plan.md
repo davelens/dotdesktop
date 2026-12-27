@@ -1,0 +1,76 @@
+# dotdesktop plan
+
+Next: M0b — incoming drops: data device logs MIME types and actions, reads text/uri-list; test client drags onto the desktop
+
+## Ask
+
+> This project is intended to house a Linux desktop environment that has a functional desktop with icons etc. I'm primarily on Arch Linux and Wayland, but I wouldn't be opposed to having this able to work on Void Linux as well. I want it to be as memory friendly as possible, while remaining functional. For that reason I was thinking Rust, but I'm open to suggestions (the new Blood programming language would be a contender as well, though it has literally no external packages).
+>
+> I need to be able to drag/drop icons from the Nautilus files app to the desktop, and vice versa. If that's not possible, I will be wanting to write my own file manager at a later time, and the desktop needs to be prepared for that to happen.
+
+> Let's go with the Rust client for now. The drag/drop should not be Nautilus-specific per se, ideally there are events to hook into, with an adapter layer for Nautilus.
+>
+> If other dev compositors make sense, it would be good to accommodate the design so we can include others as we need them, and it detects which one it needs on its own.
+
+## Reference
+
+- Design: [docs/plans/RUST.md](../plans/RUST.md). Each slice implements the sections that it names.
+- Protocols: [wayland.app](https://wayland.app/protocols/) pages for `wlr-layer-shell-unstable-v1`, `viewporter`, `single-pixel-buffer-v1`, `wlr-virtual-pointer-unstable-v1`, and the core `wl_data_device` interfaces.
+- Freedesktop specs named in RUST.md "Freedesktop standards", from [specifications.freedesktop.org](https://specifications.freedesktop.org/).
+- Real peer for drag and drop: Nautilus 51.2 (Arch package `nautilus`).
+
+## Decisions
+
+- Rust, SCTK + tiny-skia, software drawing, subsurface-per-icon memory design, as in RUST.md (approved by the user).
+- Drag and drop as typed `DndEvent` hooks with `TransferFormat` adapters. Adapters are selected by MIME type, because Wayland does not identify the drag source (approved by the user).
+- Compositor support by capability detection from `wl_registry`, with compositor identity from the environment for quirks only (approved by the user).
+- The plan covers M0–M5. Each milestone gets its slices when `/goal-loop` reaches it (approved by the user).
+- Drag and drop is verified with a test client in headless Sway. The user checks real Nautilus by hand at the M0 and M3 gates, and the slice blocks until the user confirms (approved by the user).
+- Decision authority: Claude takes technical decisions and records them. New crates are allowed after the provenance check. Reserved for the user: commits, pushes, destructive actions outside the repository, system package installs (approved by the user).
+- The desktop stays transparent above the wallpaper tool (approved by delegation: the RUST.md memory design depends on it; the user did not object).
+- Toolchain pinned to Rust 1.100.1 in `rust-toolchain.toml` (approved by delegation: the installed mise toolchain).
+- RSS is measured and recorded at each milestone, with no upper limit (approved by delegation: no ceiling asked).
+- The multi-output behavior is decided by the user at M5 (approved by delegation).
+- Hyprland is not in the compositor matrix until it is installed (approved by delegation).
+
+## Milestones
+
+### M0 — Spike (open)
+
+Workspace, `bin/check`, platform detection, transparent layer surface, drag and drop in both directions with a test client. Accept: `bin/check` exit 0 (includes the headless Sway smoke tests); the user confirms Nautilus ↔ desktop on Sway and on nested niri. Slices: M0a (done), **M0b** (next), M0c.
+
+### M1 — Icon grid (open)
+
+`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: to be cut when M0 is done.
+
+### M2 — Interaction (open)
+
+Selection, rubber band, keyboard navigation, rename, saved positions. Accept: `bin/check` exit 0. Slices: to be cut.
+
+### M3 — Drag and drop (open)
+
+dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: to be cut.
+
+### M4 — File operations (open)
+
+Clipboard copy, cut and paste with the GNOME clipboard format, trash, context menu as `xdg_popup`. Accept: `bin/check` exit 0. Slices: to be cut.
+
+### M5 — Outputs (open)
+
+Multi-output behavior (the user decides first), compositor matrix on each installed compositor. Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: to be cut.
+
+## Slices
+
+| ID | Slice | Depends on | Brief | Status |
+|---|---|---|---|---|
+| M0a | Workspace, `bin/check`, platform detection, transparent layer surface, headless Sway smoke test | — | [brief](desktop-m0a-goal.md) | done |
+| M0b | Incoming drops: data device logs MIME types and actions, reads `text/uri-list`; test client drags onto the desktop | M0a | — | open |
+| M0c | Outgoing drag from one test icon subsurface, test client receives URIs, RSS recorded, user's Nautilus and niri hand check | M0b | — | open |
+
+## Done when
+
+The last slice's acceptance checklist adds these and removes this plan's line from `AGENTS.md`.
+
+1. Every milestone above reads `(done)` with a link to its last slice's evidence — Check: `grep -c '(open)' docs/briefs/desktop-plan.md`. Pass: `0`.
+2. The full check passes — Check: `bin/check`. Pass: exit 0.
+3. The user confirms drag and drop with Nautilus in both directions on each compositor in the matrix — Check: the user's confirmation, recorded in the last slice's Outcome. Pass: confirmed.

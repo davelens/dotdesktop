@@ -1,0 +1,8 @@
+[package]
+name = "dotdesktop"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+calloop = { version = "0.14", features = ["signals"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Full check: every slice ends with this at exit 0.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+bin/smoke

@@ -1,0 +1,270 @@
+mod platform;
+
+use std::{error::Error, process::ExitCode};
+
+use calloop::{
+    EventLoop,
+    signals::{Signal, Signals},
+};
+use platform::{BackgroundStrategy, Capabilities, Compositor, Quirks};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, QueueHandle, delegate_noop,
+            globals::registry_queue_init,
+            protocol::{wl_buffer::WlBuffer, wl_output, wl_shm, wl_surface},
+        },
+        protocols::wp::{
+            single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+            viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+    shm::{Shm, ShmHandler, raw::RawPool},
+};
+
+fn main() -> Result<ExitCode, Box<dyn Error>> {
+    let probe = std::env::args().any(|arg| arg == "--probe");
+    // Created first: it blocks SIGINT/SIGTERM so that they arrive through the event loop.
+    let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
+
+    let conn = Connection::connect_to_env()?;
+    let (globals, event_queue) = registry_queue_init::<State>(&conn)?;
+    let qh = event_queue.handle();
+
+    let interfaces: Vec<String> = globals
+        .contents()
+        .clone_list()
+        .into_iter()
+        .map(|g| g.interface)
+        .collect();
+    let interfaces: Vec<&str> = interfaces.iter().map(String::as_str).collect();
+    let caps = match Capabilities::from_globals(&interfaces) {
+        Ok(caps) => caps,
+        Err(missing) => {
+            eprintln!("error: compositor lacks {}", missing.0);
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let compositor = Compositor::detect(|key| std::env::var(key).ok());
+    let _quirks = Quirks::for_compositor(compositor);
+    let strategy = caps.background();
+
+    println!("compositor={compositor}");
+    for (name, value) in caps.fields() {
+        println!("capability {name}={}", if value { "yes" } else { "no" });
+    }
+    println!("background={strategy:?}");
+    if !caps.data_device {
+        eprintln!("warning: compositor lacks wl_data_device_manager; drag and drop is off");
+    }
+    if strategy == BackgroundStrategy::FullShm {
+        eprintln!(
+            "warning: compositor lacks wp_viewporter; the background uses a full-size buffer"
+        );
+    }
+
+    let compositor_state = CompositorState::bind(&globals, &qh)?;
+    let layer_shell = LayerShell::bind(&globals, &qh)?;
+    let shm = Shm::bind(&globals, &qh)?;
+
+    let surface = compositor_state.create_surface(&qh);
+    let viewport = match strategy {
+        BackgroundStrategy::FullShm => None,
+        _ => Some(
+            globals
+                .bind::<WpViewporter, _, _>(&qh, 1..=1, ())?
+                .get_viewport(&surface, &qh, ()),
+        ),
+    };
+    let buffer = match strategy {
+        BackgroundStrategy::SinglePixel => Some(
+            globals
+                .bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?
+                .create_u32_rgba_buffer(0, 0, 0, 0, &qh, ()),
+        ),
+        BackgroundStrategy::TinyShm => Some(transparent_shm_buffer(&shm, 1, 1, &qh)?),
+        BackgroundStrategy::FullShm => None,
+    };
+
+    let layer =
+        layer_shell.create_layer_surface(&qh, surface, Layer::Bottom, Some("dotdesktop"), None);
+    layer.set_anchor(Anchor::all());
+    layer.set_exclusive_zone(0);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    // First commit without a buffer asks for the first configure.
+    layer.commit();
+
+    let mut state = State {
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        shm,
+        layer,
+        viewport,
+        buffer,
+        configured: false,
+        probe,
+        exit: false,
+    };
+
+    let mut event_loop = EventLoop::<State>::try_new()?;
+    WaylandSource::new(conn.clone(), event_queue)
+        .insert(event_loop.handle())
+        .map_err(|e| e.error)?;
+    event_loop
+        .handle()
+        .insert_source(signals, |_, _, state| state.exit = true)
+        .map_err(|e| e.error)?;
+    while !state.exit {
+        event_loop.dispatch(None, &mut state)?;
+    }
+    conn.roundtrip()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A zero-filled ARGB buffer, which is fully transparent.
+fn transparent_shm_buffer(
+    shm: &Shm,
+    width: u32,
+    height: u32,
+    qh: &QueueHandle<State>,
+) -> Result<WlBuffer, Box<dyn Error>> {
+    let (w, h) = (width as i32, height as i32);
+    let mut pool = RawPool::new((w * h * 4) as usize, shm)?;
+    Ok(pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, (), qh))
+}
+
+struct State {
+    registry_state: RegistryState,
+    output_state: OutputState,
+    shm: Shm,
+    layer: LayerSurface,
+    viewport: Option<WpViewport>,
+    buffer: Option<WlBuffer>,
+    configured: bool,
+    probe: bool,
+    exit: bool,
+}
+
+impl LayerShellHandler for State {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let (w, h) = configure.new_size;
+        match &self.viewport {
+            Some(viewport) => viewport.set_destination(w as i32, h as i32),
+            None => {
+                let buffer = transparent_shm_buffer(&self.shm, w, h, qh)
+                    .expect("create full-size wl_shm buffer");
+                if let Some(old) = self.buffer.replace(buffer) {
+                    old.destroy();
+                }
+            }
+        }
+        let surface = self.layer.wl_surface();
+        surface.attach(self.buffer.as_ref(), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.layer.commit();
+
+        if !self.configured {
+            self.configured = true;
+            println!("configured {w}x{h}");
+            self.exit |= self.probe;
+        }
+    }
+}
+
+impl CompositorHandler for State {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for State {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl ShmHandler for State {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for State {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+
+    registry_handlers![OutputState];
+}
+
+delegate_noop!(State: WpViewporter);
+delegate_noop!(State: WpViewport);
+delegate_noop!(State: WpSinglePixelBufferManagerV1);
+// Background buffers are never written after creation, so `release` needs no action.
+delegate_noop!(State: ignore WlBuffer);
+delegate_registry!(State);
+smithay_client_toolkit::delegate_dispatch2!(State);

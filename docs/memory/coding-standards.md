@@ -1,0 +1,24 @@
+# Coding standards
+
+## Toolchain
+
+- Rust 1.100.1, pinned in `rust-toolchain.toml` (installed through mise).
+- Cargo workspace: `crates/desktop` (the layer-shell app). `crates/fileops` (shared with a future file manager) is created in M1, when it gets its first code. Split more only when the file manager work starts.
+
+## Full check
+
+- `bin/check` runs, in order: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, then the headless Sway smoke tests.
+- The smoke tests skip with a message when `sway` is not installed. They never fail silently.
+- Every slice ends with `bin/check` exit 0.
+
+## Rules
+
+- Use freedesktop standards only. Do not call file-manager-specific APIs.
+- Select protocol features by `wl_registry` capability, not by compositor name. Compositor identity only selects `Quirks`. Each quirk names the compositor and version in a comment.
+- No systemd or logind dependencies.
+- Before adding a crate, do the provenance check in `project-conventions` and record the crate and version in the slice's Outcome.
+
+## Decision authority
+
+- Claude takes technical decisions during `/goal` runs and records them in the brief's Outcome.
+- Reserved for the user: commits, pushes, destructive actions outside the repository, system package installs.
