@@ -44,6 +44,21 @@ wait_for() {
   return 1
 }
 
+# logged <n> <line>...: each line is in the run log after line <n>.
+logged() {
+  local n=$1 line
+  shift
+  for line in "$@"; do
+    grep -qxF -- "$line" < <(tail -n +$((n + 1)) "$tmp/run.log") || fail "run log lacks '$line' after line $n"
+  done
+}
+
+# quiet_after <n> <regex>: 0.3 s later, no line after line <n> of the run log matches the regex.
+quiet_after() {
+  sleep 0.3
+  ! grep -qE "$2" < <(tail -n +$(($1 + 1)) "$tmp/run.log") || fail "unexpected '$2' line after line $1"
+}
+
 # after <n> <regex>: wait up to 10 s for an extended regex in the run log after line <n>.
 after() {
   for _ in $(seq 100); do
@@ -157,6 +172,11 @@ mkdir -p "$tmp/desktop/Folder"
 touch "$tmp/desktop/icon file.txt" "$tmp/desktop/b.txt" "$tmp/desktop/notes.qqq" "$tmp/desktop/.hidden"
 long_name="zebra notes with a file name far too long for two lines.txt"
 touch "$tmp/desktop/$long_name"
+# Drop sources: the drops copy or move only these into $tmp/desktop.
+mkdir -p "$tmp/src/dir"
+printf one >"$tmp/src/one.txt"
+printf inner >"$tmp/src/dir/inner.txt"
+printf three >"$tmp/src/three.txt"
 # Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home holds the fixture
 # default application and the fontconfig cache that fc-match may create there.
 share=$PWD/tests/smoke/share
@@ -441,6 +461,11 @@ expect_dnd "$mark" \
   "dnd uri=file://$tmp/two.txt" \
   "dnd finished"
 echo "smoke: dnd drop events ok"
+logged "$mark" \
+  "warning: drop file://$tmp/drop%20one.txt: No such file or directory (os error 2)" \
+  "warning: drop file://$tmp/two.txt: No such file or directory (os error 2)"
+quiet_after "$mark" '^(watch entries=|drop copy)'
+echo "smoke: drop missing ok"
 
 # Rejected drop: no text/uri-list on offer.
 mark=$(wc -l <"$tmp/run.log")
@@ -825,6 +850,90 @@ else
   echo "smoke: skip positions rename check (fc-match not found)"
 fi
 
+# Drops on the desktop: copies and the move act only in $tmp/src and $tmp/desktop.
+# drop_client <step> <arg>...: the send client exits 0 with 'client finished'; 'mark' is the run
+# log line count before it; then waits for 'dnd finished'.
+drop_client() {
+  local step=$1 status=0
+  shift
+  mark=$(wc -l <"$tmp/run.log")
+  timeout 10 "$client" "$@" >"$tmp/client-drop-$step.log" 2>&1 || status=$?
+  [[ $status -eq 0 ]] || fail "drop $step: client exit $status"
+  grep -qxF "client finished" "$tmp/client-drop-$step.log" || fail "drop $step: no 'client finished'"
+  after "$mark" '^dnd finished$' || fail "drop $step: no 'dnd finished'"
+}
+folder_png=$share/icons/hicolor/48x48/places/folder.png
+grid_lines=("0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name")
+label_dir=()
+label_one=()
+label_three=()
+if [[ $labels -gt 0 ]]; then
+  label_dir=('^label x=592 y=532 w=96 h=[0-9]+ lines=1 elided=no name=dir$')
+  label_one=('^label x=592 y=422 w=96 h=[0-9]+ lines=1 elided=no name=one\.txt$')
+  label_three=('^label x=592 y=642 w=96 h=[0-9]+ lines=1 elided=no name=three\.txt$')
+fi
+
+drop_client copy 640 360 "file://$tmp/src/one.txt" "file://$tmp/src/dir"
+expect_dnd "$mark" \
+  "dnd enter mimes=text/uri-list,text/plain;charset=utf-8 source_actions=copy,move" \
+  "dnd event enter formats=text/uri-list source_actions=copy,move x=640 y=360" \
+  "dnd action=copy" \
+  "dnd drop x=640 y=360" \
+  "dnd event drop action=copy x=640 y=360 uris=2" \
+  "dnd uri=file://$tmp/src/one.txt" \
+  "dnd uri=file://$tmp/src/dir" \
+  "dnd finished"
+logged "$mark" \
+  "drop copy uri=file://$tmp/src/one.txt to=file://$tmp/desktop/one.txt" \
+  "drop copy uri=file://$tmp/src/dir to=file://$tmp/desktop/dir"
+expect_after "$mark" "watch entries=7" \
+  "icon x=608 y=464 size=64 mime=inode/directory icon=$folder_png uri=file://$tmp/desktop/dir" \
+  "${label_dir[@]}" \
+  "icon x=608 y=354 size=64 mime=text/plain icon=$text_icon uri=file://$tmp/desktop/one.txt" \
+  "${label_one[@]}" \
+  "icons=7 rasters=2 labels=$((labels > 0 ? 7 : 0))"
+after "$mark" '^positions saved=7$' || fail "drop copy: no 'positions saved=7'"
+expect_positions "${grid_lines[@]}" "6 3 one.txt" "6 4 dir"
+[[ $(cat "$tmp/desktop/one.txt") == one && $(cat "$tmp/desktop/dir/inner.txt") == inner ]] ||
+  fail "drop copy: copied files differ"
+[[ -f $tmp/src/one.txt && -f $tmp/src/dir/inner.txt ]] || fail "drop copy: a source is gone"
+pixels 640 386 26a269 640 496 c01c28
+echo_run "$mark"
+echo "smoke: drop copy ok"
+
+drop_client move --move 640 386 "file://$tmp/src/three.txt"
+expect_dnd "$mark" \
+  "dnd enter mimes=text/uri-list,text/plain;charset=utf-8 source_actions=move" \
+  "dnd event enter formats=text/uri-list source_actions=move x=640 y=386" \
+  "dnd action=move" \
+  "dnd drop x=640 y=386" \
+  "dnd event drop action=move x=640 y=386 uris=1" \
+  "dnd uri=file://$tmp/src/three.txt" \
+  "dnd finished"
+logged "$mark" "drop move uri=file://$tmp/src/three.txt to=file://$tmp/desktop/three.txt"
+# The cell (6, 3) under the drop is taken: (6, 5) is the next free cell.
+expect_after "$mark" "watch entries=8" \
+  "icon x=608 y=574 size=64 mime=text/plain icon=$text_icon uri=file://$tmp/desktop/three.txt" \
+  "${label_three[@]}" \
+  "icons=8 rasters=2 labels=$((labels > 0 ? 8 : 0))"
+after "$mark" '^positions saved=8$' || fail "drop move: no 'positions saved=8'"
+drop_lines=("${grid_lines[@]}" "6 3 one.txt" "6 4 dir" "6 5 three.txt")
+expect_positions "${drop_lines[@]}"
+[[ ! -e $tmp/src/three.txt && $(cat "$tmp/desktop/three.txt") == three ]] || fail "drop move: files differ"
+echo_run "$mark"
+echo "smoke: drop move ok"
+
+printf new >"$tmp/src/one.txt"
+drop_client conflict 200 600 "file://$tmp/src/one.txt" "http://localhost/x.txt"
+logged "$mark" \
+  "dnd event drop action=copy x=200 y=600 uris=2" \
+  "warning: drop file://$tmp/src/one.txt: File exists (os error 17)" \
+  "warning: drop http://localhost/x.txt: not a local file"
+quiet_after "$mark" '^(watch entries=|drop copy|drop move)'
+[[ $(cat "$tmp/desktop/one.txt") == one ]] || fail "drop conflict: one.txt changed"
+expect_positions "${drop_lines[@]}"
+echo "smoke: drop conflict ok"
+
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
 status=0
@@ -837,7 +946,7 @@ touch "$tmp/desktop/d.txt"
 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run2.log" '^configured ' || fail "restart: no configure"
-before_configured "$tmp/run2.log" "positions path=$pos_file loaded=5" "positions saved=6"
+before_configured "$tmp/run2.log" "positions path=$pos_file loaded=8" "positions saved=9"
 txt="size=64 mime=text/plain icon=$text_icon"
 qqq="size=64 mime=application/octet-stream icon=none"
 if [[ $labels -gt 0 ]]; then
@@ -851,17 +960,21 @@ fi
 expected+=(
   "icon x=32 y=244 $txt uri=file://$tmp/desktop/c.txt"
   "icon x=32 y=574 $txt uri=file://$tmp/desktop/d.txt"
+  "icon x=608 y=464 size=64 mime=inode/directory icon=$folder_png uri=file://$tmp/desktop/dir"
   "icon x=32 y=134 size=64 mime=inode/directory icon=$share/icons/hicolor/48x48/places/folder.png uri=file://$tmp/desktop/Folder"
 )
 [[ $labels -gt 0 ]] || expected+=("icon x=32 y=354 $qqq uri=$notes_uri")
 expected+=(
+  "icon x=608 y=354 $txt uri=file://$tmp/desktop/one.txt"
+  "icon x=608 y=574 $txt uri=file://$tmp/desktop/three.txt"
   "icon x=32 y=464 $txt uri=$long_uri"
-  "icons=6 rasters=2 labels=$((labels > 0 ? 6 : 0))"
+  "icons=9 rasters=2 labels=$((labels > 0 ? 9 : 0))"
 )
 actual=$(grep -E '^(icon |icons=)' "$tmp/run2.log" || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "restart lines differ: $actual"
-expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name" "0 5 d.txt"
-pixels 64 386 3584e4 64 606 26a269
+expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name" "0 5 d.txt" \
+  "6 3 one.txt" "6 4 dir" "6 5 three.txt"
+pixels 64 386 3584e4 64 606 26a269 640 386 26a269
 sed -n 's/^\(icon\|icons=\|positions\)/smoke: run: &/p' "$tmp/run2.log"
 kill -TERM "$desk_pid"
 status=0

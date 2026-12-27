@@ -1,4 +1,5 @@
 mod dnd;
+mod drop;
 mod icon;
 mod keys;
 mod label;
@@ -235,6 +236,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         entries,
         positions,
         saved,
+        dropped: HashMap::new(),
         rasters: HashMap::new(),
         mime_db,
         theme,
@@ -358,6 +360,8 @@ struct State {
     positions: Option<PathBuf>,
     /// The cells in the positions file (or of the icons, after a failed write).
     saved: HashMap<String, positions::Cell>,
+    /// The cells of dropped entries (`drop.rs`), taken by the next `sync`.
+    dropped: HashMap<String, positions::Cell>,
     /// One icon lookup and one raster per MIME type, shared by its icons.
     /// shortcut: rasters stay cached after their last icon is removed; free them when many MIME types come and go
     rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)>,
@@ -434,8 +438,11 @@ impl State {
             .filter(|entry| !kept.contains_key(*entry))
             .map(|entry| entry.name.as_str())
             .collect();
+        // `saved` stays the file content, so `save_positions` still writes the dropped cells.
+        let mut wish = self.saved.clone();
+        wish.extend(std::mem::take(&mut self.dropped));
         let mut cells =
-            positions::place(&new, &self.saved, &taken, icon::grid_rows(self.height)).into_iter();
+            positions::place(&new, &wish, &taken, icon::grid_rows(self.height)).into_iter();
         let surface = self.layer.wl_surface();
         for entry in entries {
             if let Some(icon) = kept.remove(&entry) {

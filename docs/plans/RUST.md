@@ -87,7 +87,7 @@ pub struct Transfer {
 }
 ```
 
-Positions are surface coordinates rounded to `i32`. The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`).
+Positions are layer-surface coordinates rounded to `i32`: `dnd.rs` adds the offset of the icon or label subsurface under the pointer (`State::layer_pos`). The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`). For a `Drop`, `drop.rs` copies (or, when the negotiated action contains `move`, moves) the `file://` entries into the desktop folder without overwrite (`fileops::copy_into`, `move_into`), before `wl_data_offer.finish`.
 
 The desktop handler decides what to do: copy or move into the desktop folder, into a folder icon, or start a `.desktop` launcher with the files.
 
@@ -220,7 +220,7 @@ Use only standards. Do not use file-manager-specific APIs. A future file manager
 | Desktop folder | `XDG_DESKTOP_DIR` from `~/.config/user-dirs.dirs` |
 | Folder changes | inotify |
 
-Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `$XDG_STATE_HOME/dotdesktop/positions` (default `~/.local/state/dotdesktop/positions`), keyed by file name: one line per icon, `<column> <row> <name>` (grid cells, `\\` and `\n` escapes in the name). Kept icons stay in their cells; a new entry takes its saved cell when it is free, else the first free cell in column-major order.
+Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `$XDG_STATE_HOME/dotdesktop/positions` (default `~/.local/state/dotdesktop/positions`), keyed by file name: one line per icon, `<column> <row> <name>` (grid cells, `\\` and `\n` escapes in the name). Kept icons stay in their cells; a new entry takes its saved cell when it is free, else the first free cell in column-major order. A dropped entry takes the cell under the drop when it is free, else the next free cell in column-major order from there.
 
 ## Workspace layout
 
@@ -232,9 +232,12 @@ crates/
     platform/       registry scan, Capabilities, Compositor detection, Quirks
     dnd.rs          Wayland glue (seat, pointers, data device) and the desktop handler
     dnd/machine.rs  dnd core state machine, DndEvent
+    drop.rs         desktop handler: drops on the desktop copy or move into the desktop folder
     ...             surfaces, drawing, input, handlers
   fileops/          shared with the future file manager
     transfer.rs     Transfer, TransferFormat trait, Registry, UriList (a transfer/ folder from M4)
+    copy.rs         copy_into, move_into: copy and move into a folder, never over an existing name
+    uri.rs          file_uri, file_path: file:// URIs, both directions
     ...             copy, move, trash, rename, MIME lookup, app launch, icon lookup
 ```
 

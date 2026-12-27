@@ -1,6 +1,7 @@
 //! Smoke-test drag source and drop target, driven by a virtual pointer.
-//! Send: `dnd_client [--mime <type>] <x> <y> <uri>...` drags URIs from its own layer surface to an
-//! output position. Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
+//! Send: `dnd_client [--move] [--mime <type>] <x> <y> <uri>...` drags URIs from its own layer
+//! surface to an output position; with `--move` the source offers only `move`, else `copy,move`.
+//! Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
 //! Receive: `dnd_client --receive <x> <y>` drags from an output position to its own surface and
 //! reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
 //! Click: `dnd_client --click <x> <y> <gap_ms>` clicks twice at an output position, `gap_ms` apart.
@@ -109,7 +110,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let Some((mode, mimes, target, uris, points, steps)) =
         parse_args(std::env::args().skip(1).collect())
     else {
-        eprintln!("usage: dnd_client [--mime <type>] <x> <y> <uri>...");
+        eprintln!("usage: dnd_client [--move] [--mime <type>] <x> <y> <uri>...");
         eprintln!("       dnd_client --receive <x> <y>");
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
@@ -208,7 +209,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Send,
+    /// The source actions.
+    Send(DndAction),
     Receive,
     /// Two clicks, this many milliseconds apart.
     Click(u64),
@@ -349,6 +351,13 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
             Vec::new(),
         ));
     }
+    let actions = match args.first().map(String::as_str) == Some("--move") {
+        true => {
+            args.remove(0);
+            DndAction::Move
+        }
+        false => DndAction::Copy | DndAction::Move,
+    };
     let mimes = if args.first().map(String::as_str) == Some("--mime") {
         let mime = args.get(1)?.clone();
         args.drain(..2);
@@ -363,7 +372,7 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
         return None;
     }
     Some((
-        Mode::Send,
+        Mode::Send(actions),
         mimes,
         (x.parse().ok()?, y.parse().ok()?),
         uris.to_vec(),
@@ -531,7 +540,7 @@ impl Client {
                 self.step = Step::KeysSync;
                 self.sync();
             }
-            Mode::Send => {
+            Mode::Send(_) => {
                 self.step = Step::Enter;
                 self.move_to((SIZE / 2, SIZE / 2));
             }
@@ -683,12 +692,13 @@ impl PointerHandler for Client {
                     self.button(ButtonState::Pressed);
                 }
                 PointerEventKind::Press { serial, .. } if self.step == Step::Press => {
+                    let Mode::Send(actions) = self.mode else {
+                        continue;
+                    };
                     // The source's actions are set at creation: `set_actions` may be sent only once.
-                    let source = self.manager.create_drag_and_drop_source(
-                        qh,
-                        self.mimes.iter(),
-                        DndAction::Copy | DndAction::Move,
-                    );
+                    let source =
+                        self.manager
+                            .create_drag_and_drop_source(qh, self.mimes.iter(), actions);
                     source.start_drag(&self.device, self.layer.wl_surface(), None, serial);
                     self.source = Some(source);
                     println!("client drag started");

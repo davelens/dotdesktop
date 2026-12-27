@@ -74,6 +74,13 @@ pub fn place(
     cells.into_iter().flatten().collect()
 }
 
+/// The cells from `start` in column-major order: the rest of its column, then the next columns.
+pub fn cells_from(start: Cell, rows: u32) -> impl Iterator<Item = Cell> {
+    (start.0..)
+        .flat_map(move |column| (0..rows).map(move |row| (column, row)))
+        .skip(start.1 as usize)
+}
+
 /// An empty map when the file does not exist yet.
 pub fn load(path: &Path) -> io::Result<HashMap<String, Cell>> {
     match fs::read_to_string(path) {
@@ -98,7 +105,7 @@ pub fn save(path: &Path, cells: &HashMap<String, Cell>) -> io::Result<()> {
 mod tests {
     use std::collections::{HashMap, HashSet};
 
-    use super::{Cell, format, parse, place};
+    use super::{Cell, cells_from, format, parse, place};
 
     fn map(items: &[(&str, Cell)]) -> HashMap<String, Cell> {
         items.iter().map(|(n, c)| (n.to_string(), *c)).collect()
@@ -132,6 +139,12 @@ mod tests {
         );
         let saved = map(&[("a", (0, 1))]);
         assert_eq!(place(&["a"], &saved, &taken, 3), [(0, 0)]);
+    }
+
+    #[test]
+    fn cells_from_column_major() {
+        let cells: Vec<Cell> = cells_from((6, 4), 6).take(4).collect();
+        assert_eq!(cells, [(6, 4), (6, 5), (7, 0), (7, 1)]);
     }
 
     #[test]

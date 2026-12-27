@@ -209,9 +209,16 @@ pub fn cell_position((column, row): Cell) -> (i32, i32) {
     )
 }
 
+/// The grid cell under a layer-surface position; the row is clamped to the grid.
+pub fn cell_at((x, y): (i32, i32), rows: u32) -> Cell {
+    let column = (x - MARGIN).max(0) / CELL_W;
+    let row = ((y - MARGIN).max(0) / CELL_H).min(rows as i32 - 1);
+    (column as u32, row as u32)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cell_position, grid_rows, icon_rects};
+    use super::{cell_at, cell_position, grid_rows, icon_rects};
     use crate::select::Rect;
 
     #[test]
@@ -246,6 +253,21 @@ mod tests {
         assert_eq!(cell_position((0, 1)), (32, 134));
         assert_eq!(cell_position((0, 2)), (32, 244));
         assert_eq!(grid_rows(720), 6);
+    }
+
+    #[test]
+    fn cell_at_grid() {
+        assert_eq!(cell_at((640, 360), 6), (6, 3));
+        assert_eq!(cell_at((640, 386), 6), (6, 3));
+        assert_eq!(cell_at((0, 0), 6), (0, 0));
+        assert_eq!(cell_at((-5, -5), 6), (0, 0));
+        assert_eq!(cell_at((15, 15), 6), (0, 0));
+        assert_eq!(cell_at((16, 16), 6), (0, 0));
+        assert_eq!(cell_at((112, 126), 6), (1, 1));
+        assert_eq!(cell_at((40, 5000), 6), (0, 5));
+        for c in (0..3).flat_map(|column| (0..6).map(move |row| (column, row))) {
+            assert_eq!(cell_at(cell_position(c), 6), c);
+        }
     }
 
     #[test]

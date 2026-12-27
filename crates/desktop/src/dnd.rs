@@ -1,6 +1,7 @@
 //! Drag and drop in three layers (RUST.md "Layers"): this file is the Wayland side (seat,
 //! pointers, keyboards, data device), `machine.rs` the dnd core that turns its input into
-//! `DndEvent`s, and `State::dnd_event` the desktop handler. A motion past the drag threshold
+//! `DndEvent`s, and `State::dnd_event` the desktop handler (`Drop` events go to `drop.rs`, which
+//! copies or moves into the desktop folder). Positions are layer-surface coordinates. A motion past the drag threshold
 //! drags the URI of an icon out; a double-click on an icon opens its entry. Every left press
 //! first updates the selection (`State::press_select`); a left drag on the empty desktop is the
 //! rubber band (`select::Band`); a left press with Ctrl on an icon toggles it, with no drag or
@@ -36,7 +37,7 @@ use smithay_client_toolkit::{
     shell::WaylandSurface,
 };
 
-use crate::{State, select::Band};
+use crate::{State, icon, select::Band};
 use machine::{Core, DndEvent};
 
 const BTN_LEFT: u32 = 0x110;
@@ -94,7 +95,7 @@ impl State {
             .expect("seat and data device events only arrive when Dnd is bound")
     }
 
-    /// The desktop handler: one line per event. No file operation yet (M3b).
+    /// The desktop handler: one line per event; `drop.rs` copies or moves the URIs of a `Drop`.
     fn dnd_event(&mut self, event: DndEvent) {
         match event {
             DndEvent::Enter {
@@ -125,6 +126,7 @@ impl State {
                 for uri in &transfer.uris {
                     println!("dnd uri={uri}");
                 }
+                self.drop_files(&transfer.uris, action, (x, y));
             }
             DndEvent::SourceDropped { action } => {
                 println!("dnd event source-dropped action={}", actions(action))
@@ -134,6 +136,25 @@ impl State {
             }
             DndEvent::SourceCancelled => println!("dnd event source-cancelled"),
         }
+    }
+}
+
+impl State {
+    /// A position local to `surface` (the layer surface or an icon or label subsurface) in
+    /// layer-surface coordinates.
+    fn layer_pos(&self, surface: &WlSurface, x: f64, y: f64) -> (i32, i32) {
+        let offset = self.icons.iter().find_map(|icon| {
+            if &icon.surface == surface {
+                Some(icon.position)
+            } else if icon.label.as_ref() == Some(surface) {
+                let (x, y) = icon.position;
+                Some((x + icon::LABEL_OFFSET.0, y + icon::LABEL_OFFSET.1))
+            } else {
+                None
+            }
+        });
+        let (dx, dy) = offset.unwrap_or((0, 0));
+        (x.round() as i32 + dx, y.round() as i32 + dy)
     }
 }
 
@@ -166,7 +187,7 @@ impl DataDeviceHandler for State {
         data_device: &WlDataDevice,
         x: f64,
         y: f64,
-        _: &WlSurface,
+        surface: &WlSurface,
     ) {
         let Some(offer) = drag_offer(data_device) else {
             return;
@@ -177,7 +198,7 @@ impl DataDeviceHandler for State {
             mimes.join(","),
             actions(offer.source_actions)
         );
-        let pos = (x.round() as i32, y.round() as i32);
+        let pos = self.layer_pos(surface, x, y);
         let (format, event) = self.dnd().core.enter(&mimes, offer.source_actions, pos);
         if let Some(format) = format {
             offer.accept_mime_type(offer.serial, Some(format.into()));
@@ -213,7 +234,7 @@ impl DataDeviceHandler for State {
         let Some(offer) = drag_offer(data_device) else {
             return;
         };
-        let pos = (offer.x.round() as i32, offer.y.round() as i32);
+        let pos = self.layer_pos(&offer.surface, offer.x, offer.y);
         println!("dnd drop x={} y={}", pos.0, pos.1);
         let Some(dropped) = self.dnd().core.drop(pos) else {
             return;
