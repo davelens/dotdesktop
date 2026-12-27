@@ -1,4 +1,5 @@
-//! Opening a desktop entry with its default application, and reaping the started apps.
+//! Opening a desktop entry: a file with its default application, a folder through
+//! `org.freedesktop.FileManager1`; and reaping the started apps.
 
 use std::os::unix::process::ExitStatusExt;
 
@@ -8,7 +9,7 @@ impl State {
     // shortcut: no startup notification or xdg-activation token; pass XDG_ACTIVATION_TOKEN when new windows must get focus
     pub fn open(&mut self, entry: &fileops::Entry, uri: &str) {
         if entry.kind == fileops::Kind::Folder {
-            println!("open skip kind=folder uri={uri}");
+            show_folder(uri);
             return;
         }
         let mime = self.mime_db.mime_type(&entry.name, entry.kind).to_string();
@@ -39,7 +40,43 @@ impl State {
             Err(e) => eprintln!("warning: open {uri}: {}: {e}", app.id),
         }
     }
+}
 
+/// Calls `ShowFolders` on the session bus in a short thread, so a slow or bus-activated file
+/// manager does not block the desktop. The connection ends with the thread.
+// shortcut: no startup id (empty startup_id); pass an XDG activation token when the file manager window must get focus
+fn show_folder(uri: &str) {
+    let uri = uri.to_string();
+    let thread = std::thread::Builder::new()
+        .name("open-folder".into())
+        .spawn({
+            let uri = uri.clone();
+            move || {
+                let reply = zbus::block_on(async {
+                    let conn = zbus::Connection::session().await?;
+                    conn.call_method(
+                        Some("org.freedesktop.FileManager1"),
+                        "/org/freedesktop/FileManager1",
+                        Some("org.freedesktop.FileManager1"),
+                        "ShowFolders",
+                        &(vec![uri.as_str()], ""),
+                    )
+                    .await
+                });
+                match reply {
+                    Ok(_) => println!(
+                        "open uri={uri} kind=folder dbus=org.freedesktop.FileManager1.ShowFolders"
+                    ),
+                    Err(e) => eprintln!("warning: open {uri}: org.freedesktop.FileManager1: {e}"),
+                }
+            }
+        });
+    if let Err(e) = thread {
+        eprintln!("warning: open {uri}: {e}");
+    }
+}
+
+impl State {
     /// Drops the started apps that have exited; called on SIGCHLD.
     pub fn reap(&mut self) {
         self.children.retain_mut(|child| match child.try_wait() {

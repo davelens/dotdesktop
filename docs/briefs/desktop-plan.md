@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M1f — double-click opens folders
+Next: M2 — interaction (cut into slices first)
 
 ## Ask
 
@@ -39,9 +39,9 @@ Next: M1f — double-click opens folders
 
 Workspace, `bin/check`, platform detection, transparent layer surface, drag and drop in both directions with a test client. Accept: `bin/check` exit 0 (includes the headless Sway smoke tests); the user confirms Nautilus ↔ desktop on Sway and on nested niri. Slices: M0a (done), M0b (done), M0c (done). Evidence: [M0c Outcome](desktop-m0c-goal.md#outcome); RSS `rss_kb=4040` after three drops and one outgoing drag in headless Sway.
 
-### M1 — Icon grid (open)
+### M1 — Icon grid (done)
 
-`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b (done), M1c (done), M1d (done), M1e (done), M1f.
+`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b (done), M1c (done), M1d (done), M1e (done), M1f (done). Evidence: [M1f Outcome](desktop-m1f-goal.md#outcome); RSS `rss_kb=12512`–`12708` (debug build) after the open steps in headless Sway.
 
 Follow-ups (from the [M1b Outcome](desktop-m1b-goal.md#outcome)):
 
@@ -67,6 +67,12 @@ Follow-ups (from the [M1e Outcome](desktop-m1e-goal.md#outcome)):
 - `TryExec` is ignored: an entry whose program is missing is chosen and its spawn fails with a warning. Check `TryExec` when that matters.
 - `DBusActivatable=true` entries start through `Exec`, not D-Bus `org.freedesktop.Application.Open`. Activate them over D-Bus when an app needs it.
 - Double-clicks use the pointer that the data device binds: without `wl_data_device_manager` there is no pointer and no double-click. Bind the pointer without the data device when such a compositor matters.
+
+Follow-ups (from the [M1f Outcome](desktop-m1f-goal.md#outcome)):
+
+- No fallback to the `inode/directory` default application when `org.freedesktop.FileManager1` fails: the desktop prints a warning only. Add the fallback when a system without a FileManager1 service matters.
+- `ShowFolders` gets an empty `startup_id`: the file manager window may not get focus. Pass an xdg-activation token when that matters.
+- zbus costs RSS after the first folder double-click (debug `rss_kb` 12512–12708 with the call, 12360 in the run without a bus and with no D-Bus call; the other growth over M1e's 10000–10188 comes with zbus linked in, not measured further). Spawning `dbus-send` or a minimal D-Bus client is the cheaper option when this matters.
 
 ### M2 — Interaction (open)
 
@@ -101,7 +107,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M1c | Labels: the file name under the icon in a 96 px wide label subsurface (ab_glyph, fontconfig `sans-serif`) | M1b | [brief](desktop-m1c-goal.md) | done |
 | M1d | inotify watch: create, delete and rename in the desktop folder update the grid | M1c | [brief](desktop-m1d-goal.md) | done |
 | M1e | Double-click on a file opens it through `mimeapps.list` and its `.desktop` entry; fixture smoke test | M1d | [brief](desktop-m1e-goal.md) | done |
-| M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | — | open |
+| M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | [brief](desktop-m1f-goal.md) | done |
 
 ## Done when
 

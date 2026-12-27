@@ -12,10 +12,12 @@ fi
 tmp=$(mktemp -d)
 sway_pid=
 desk_pid=
+fm1_pid=
+bus_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $desk_pid $sway_pid; do
+  for pid in $desk_pid $fm1_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -96,6 +98,36 @@ cargo build --quiet
 cargo build --quiet --examples
 bin=target/debug/dotdesktop
 client=target/debug/examples/dnd_client
+fm1=target/debug/examples/fm1_service
+
+# Private session bus with no service directories: it starts no program, and no step reaches
+# the user's session bus. Without dbus-daemon the address points to a missing socket.
+if command -v dbus-daemon >/dev/null; then
+  bus=yes
+  cat >"$tmp/dbus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow own="*"/>
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+  </policy>
+</busconfig>
+EOF
+  dbus-daemon --config-file="$tmp/dbus.conf" --nofork --print-address=1 >"$tmp/bus.addr" 2>"$tmp/bus.log" &
+  bus_pid=$!
+  wait_for "$tmp/bus.addr" . || fail "dbus-daemon did not start"
+  DBUS_SESSION_BUS_ADDRESS=$(head -n 1 "$tmp/bus.addr")
+  export DBUS_SESSION_BUS_ADDRESS
+else
+  bus=no
+  echo "smoke: skip open folder check (dbus-daemon not found)"
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$tmp/no-bus"
+fi
 
 # Fixture desktop folder: the desktop never sees the real home folders.
 mkdir -p "$tmp/desktop/Folder"
@@ -170,6 +202,12 @@ if [[ -f /usr/share/icons/Adwaita/index.theme && -f /usr/share/mime/globs2 ]]; t
   echo "smoke: system theme ok"
 else
   echo "smoke: skip system theme check (Adwaita not found)"
+fi
+
+if [[ $bus == yes ]]; then
+  "$fm1" >"$tmp/fm1.log" 2>&1 &
+  fm1_pid=$!
+  wait_for "$tmp/fm1.log" '^fm1 ready$' || fail "fm1_service did not start"
 fi
 
 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
@@ -393,18 +431,35 @@ after "$mark" "^open uri=file://$tmp/desktop/notes\.qqq mime=application/octet-s
   fail "no application: no 'app=none' line"
 echo "smoke: open none ok"
 
-timeout 10 "$client" --click 64 166 50 >"$tmp/client8.log" 2>&1 || fail "folder: client failed"
-after "$mark" "^open skip kind=folder uri=file://$tmp/desktop/Folder\$" || fail "folder: no 'open skip' line"
-echo "smoke: open folder ok"
-
 expected=(
   "open uri=$icon_uri mime=text/plain app=smoke-open.desktop pid=$pid"
   "open uri=file://$tmp/desktop/notes.qqq mime=application/octet-stream app=none"
-  "open skip kind=folder uri=file://$tmp/desktop/Folder"
 )
+if [[ $bus == yes ]]; then
+  folder_uri=file://$tmp/desktop/Folder
+  start=$EPOCHREALTIME
+  timeout 10 "$client" --click 64 166 50 >"$tmp/client8.log" 2>&1 || fail "folder: client failed"
+  after "$mark" "^open uri=$folder_uri kind=folder dbus=org\.freedesktop\.FileManager1\.ShowFolders\$" ||
+    fail "folder: no 'open … kind=folder' line"
+  echo "smoke: open folder ms=$(((${EPOCHREALTIME/./} - ${start/./}) / 1000)) (click and reply)"
+  [[ $(grep -cxF "fm1 ShowFolders uris=$folder_uri startup_id=" "$tmp/fm1.log") -eq 1 ]] ||
+    fail "folder: not one 'fm1 ShowFolders' line"
+  echo "smoke: open folder ok"
+  expected+=("open uri=$folder_uri kind=folder dbus=org.freedesktop.FileManager1.ShowFolders")
+
+  kill -TERM "$fm1_pid"
+  wait "$fm1_pid" || true
+  fm1_pid=
+  timeout 10 "$client" --click 64 166 50 >"$tmp/client9.log" 2>&1 || fail "no file manager: client failed"
+  after "$mark" "^warning: open $folder_uri: org\.freedesktop\.FileManager1: org\.freedesktop\.DBus\.Error\.ServiceUnknown:" ||
+    fail "no file manager: no 'ServiceUnknown' warning"
+  echo "smoke: open folder no file manager ok"
+fi
+
 actual=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep '^open ' || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "open lines differ: $actual"
-tail -n +$((mark + 1)) "$tmp/run.log" | sed -n 's/^\(open \|child \|smoke-open \)/smoke: run: &/p'
+tail -n +$((mark + 1)) "$tmp/run.log" | sed -n 's/^\(open \|child \|smoke-open \|warning: open \)/smoke: run: &/p'
+[[ $bus == no ]] || sed -n 's/^fm1 /smoke: fm1: &/p' "$tmp/fm1.log"
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"

@@ -9,3 +9,7 @@ calloop = { version = "0.14", features = ["signals"] }
 fileops = { path = "../fileops" }
 resvg = { version = "0.51", default-features = false }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
+
+[dev-dependencies]
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "service"] }

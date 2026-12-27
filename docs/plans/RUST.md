@@ -204,7 +204,7 @@ Use only standards. Do not use file-manager-specific APIs. A future file manager
 | Function | Standard |
 |---|---|
 | Drag and drop, clipboard | Transfer formats (see "Adapters: transfer formats") |
-| Open or reveal a folder | `org.freedesktop.FileManager1` D-Bus: `ShowFolders`, `ShowItems`, `ShowItemProperties` |
+| Open or reveal a folder | `org.freedesktop.FileManager1` D-Bus: `ShowFolders`, `ShowItems`, `ShowItemProperties`. `ShowFolders` is used on a folder double-click (M1f) |
 | Open a file | `mimeapps.list` + `.desktop` entries |
 | Trash | FreeDesktop Trash spec |
 | Thumbnails | Thumbnail Managing spec (`~/.cache/thumbnails`), shared with Nautilus |
