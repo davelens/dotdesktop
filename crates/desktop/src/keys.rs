@@ -1,0 +1,175 @@
+//! Keyboard: the layer surface takes keyboard focus on demand (a click on it). Arrow keys move
+//! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all. No key
+//! repeat: SCTK repeats only with `get_keyboard_with_repeat` or a `wl_keyboard` version 10
+//! compositor.
+
+use smithay_client_toolkit::{
+    reexports::client::{
+        Connection, QueueHandle,
+        protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
+    },
+    seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+};
+
+use crate::{
+    State,
+    select::{Dir, arrow_target, band_changes, press_changes},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Up,
+    Down,
+    Left,
+    Right,
+    Open,
+    Clear,
+    SelectAll,
+}
+
+/// Keysyms, not keycodes: Ctrl+A follows the layout (on AZERTY the `a` key is evdev `KEY_Q`).
+pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
+    match keysym {
+        Keysym::Up => Some(KeyAction::Up),
+        Keysym::Down => Some(KeyAction::Down),
+        Keysym::Left => Some(KeyAction::Left),
+        Keysym::Right => Some(KeyAction::Right),
+        Keysym::Return | Keysym::KP_Enter => Some(KeyAction::Open),
+        Keysym::Escape => Some(KeyAction::Clear),
+        Keysym::a | Keysym::A if ctrl => Some(KeyAction::SelectAll),
+        _ => None,
+    }
+}
+
+impl State {
+    fn key(&mut self, action: KeyAction, qh: &QueueHandle<State>) {
+        let selected = self.selection();
+        let dir = match action {
+            KeyAction::Up => Dir::Up,
+            KeyAction::Down => Dir::Down,
+            KeyAction::Left => Dir::Left,
+            KeyAction::Right => Dir::Right,
+            KeyAction::Open => {
+                let opened: Vec<_> = (self.icons.iter().zip(&selected))
+                    .filter(|(_, s)| **s)
+                    .map(|(icon, _)| (icon.entry.clone(), icon.uri.clone()))
+                    .collect();
+                for (entry, uri) in opened {
+                    self.open(&entry, &uri);
+                }
+                return;
+            }
+            KeyAction::Clear => return self.apply_changes(press_changes(&selected, None), qh),
+            KeyAction::SelectAll => {
+                let all = vec![true; selected.len()];
+                return self.apply_changes(band_changes(&selected, &all), qh);
+            }
+        };
+        let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
+        if let Some(t) = arrow_target(&selected, self.cursor_index(), &positions, dir) {
+            self.apply_changes(press_changes(&selected, Some(t)), qh);
+            self.cursor = Some(self.icons[t].uri.clone());
+        }
+    }
+}
+
+impl KeyboardHandler for State {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        println!("keyboard enter");
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: &WlSurface,
+        _: u32,
+    ) {
+        println!("keyboard leave");
+        self.ctrl = false;
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        let Some(action) = key_action(event.keysym, self.ctrl) else {
+            return;
+        };
+        let name = match action {
+            KeyAction::Up => "up",
+            KeyAction::Down => "down",
+            KeyAction::Left => "left",
+            KeyAction::Right => "right",
+            KeyAction::Open => "open",
+            KeyAction::Clear => "clear",
+            KeyAction::SelectAll => "select-all",
+        };
+        println!("key action={name}");
+        self.key(action, qh);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.ctrl = modifiers.ctrl;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyAction, Keysym, key_action};
+
+    #[test]
+    fn key_actions_map() {
+        assert_eq!(key_action(Keysym::Up, false), Some(KeyAction::Up));
+        assert_eq!(key_action(Keysym::KP_Enter, false), Some(KeyAction::Open));
+        assert_eq!(key_action(Keysym::Escape, true), Some(KeyAction::Clear));
+        assert_eq!(key_action(Keysym::a, true), Some(KeyAction::SelectAll));
+        assert_eq!(key_action(Keysym::A, true), Some(KeyAction::SelectAll));
+        assert_eq!(key_action(Keysym::a, false), None);
+        // F2 is rename (M2d).
+        assert_eq!(key_action(Keysym::F2, false), None);
+    }
+}

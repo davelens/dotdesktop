@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M2c — keyboard navigation
+Next: M2d — rename
 
 ## Ask
 
@@ -90,6 +90,15 @@ Follow-ups (from the [M2b Outcome](desktop-m2b-goal.md#outcome)):
 - A drag from a multi-selection carries only the pressed icon's URI until M3 (outgoing drag of real icons).
 - No additive band (Ctrl or Shift): the band replaces the selection until modifiers come with M2c.
 
+Follow-ups (from the [M2c Outcome](desktop-m2c-goal.md#outcome)):
+
+- No key repeat (`get_keyboard` without repeat): a held arrow moves one step. Add repeat with a guard so that Enter does not open files again.
+- Arrow keys look only on the same column or row; with gaps in a row or column (M2e), an icon off that line is not reached by that arrow.
+- No Shift range selection and no Ctrl+arrow focus move.
+- No additive band: a Ctrl press on the empty desktop is a plain press (clear and band).
+- Keyboards exist only with `wl_data_device_manager` (the seat is bound only with `Dnd`), the same gap as the M1e pointer follow-up.
+- RSS cost of the keymap, the xkb state and the compose table: `rss_kb` 13244 – 13384 against 12652 – 12820 in M2b (approximately +550 KB, debug build). Load the compose table only at the first rename (M2d) when the memory matters.
+
 ### M3 — Drag and drop (open)
 
 dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: to be cut.
@@ -122,7 +131,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | [brief](desktop-m1f-goal.md) | done |
 | M2a | Click selection: a left press on an icon selects only it, a press on the empty desktop clears it; a highlight subsurface below each selected icon (shared 1×1 buffer, scaled by a viewport) | M1f | [brief](desktop-m2a-goal.md) | done |
 | M2b | Rubber band: a left press and drag on the empty desktop shows one rectangle subsurface (destroyed after) and selects the icons it touches; a press on an icon of a multi-selection keeps it | M2a | [brief](desktop-m2b-goal.md) | done |
-| M2c | Keyboard: layer keyboard interactivity `on_demand`; arrow keys move the selection, Enter opens, Escape clears, Ctrl+A selects all, Ctrl+click toggles; test client with `zwp_virtual_keyboard_v1` | M2b | — | open |
+| M2c | Keyboard: layer keyboard interactivity `on_demand`; arrow keys move the selection, Enter opens, Escape clears, Ctrl+A selects all, Ctrl+click toggles; test client with `zwp_virtual_keyboard_v1` | M2b | [brief](desktop-m2c-goal.md) | done |
 | M2d | Rename: F2 on one selected icon edits its label in place; Enter renames the file in the desktop folder without overwrite, Escape cancels; no IME | M2c | — | open |
 | M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | — | open |
 

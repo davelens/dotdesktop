@@ -1,5 +1,6 @@
 mod dnd;
 mod icon;
+mod keys;
 mod label;
 mod open;
 mod platform;
@@ -23,11 +24,12 @@ use platform::{BackgroundStrategy, Capabilities, Compositor, Quirks};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_registry,
+    globals::ProvidesBoundGlobal,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, QueueHandle, delegate_noop,
+            Connection, Proxy, QueueHandle, delegate_noop,
             globals::registry_queue_init,
             protocol::{wl_buffer::WlBuffer, wl_output, wl_shm, wl_surface},
         },
@@ -35,6 +37,7 @@ use smithay_client_toolkit::{
             single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
             viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         },
+        protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1,
     },
     registry::{ProvidesRegistryState, RegistryHandler, RegistryState},
     seat::SeatState,
@@ -91,12 +94,22 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let compositor = Compositor::detect(|key| std::env::var(key).ok());
     let _quirks = Quirks::for_compositor(compositor);
     let strategy = caps.background();
+    let layer_shell = LayerShell::bind(&globals, &qh)?;
+    // `on_demand` exists since version 4; on older versions it is a protocol error.
+    let version = ProvidesBoundGlobal::<ZwlrLayerShellV1, 4>::bound_global(&layer_shell)?.version();
+    let keyboard = version >= 4;
 
     println!("compositor={compositor}");
     for (name, value) in caps.fields() {
         println!("capability {name}={}", if value { "yes" } else { "no" });
     }
     println!("background={strategy:?}");
+    println!("keyboard={}", if keyboard { "on_demand" } else { "none" });
+    if !keyboard {
+        eprintln!(
+            "warning: zwlr_layer_shell_v1 version {version} lacks on_demand keyboard interactivity; the keyboard is off"
+        );
+    }
     if !caps.data_device {
         eprintln!("warning: compositor lacks wl_data_device_manager; drag and drop is off");
     }
@@ -129,7 +142,6 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
 
     let compositor_state = CompositorState::bind(&globals, &qh)?;
-    let layer_shell = LayerShell::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
     let subcompositor =
         SubcompositorState::bind(compositor_state.wl_compositor().clone(), &globals, &qh)?;
@@ -174,7 +186,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         layer_shell.create_layer_surface(&qh, surface, Layer::Bottom, Some("dotdesktop"), None);
     layer.set_anchor(Anchor::all());
     layer.set_exclusive_zone(0);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.set_keyboard_interactivity(match keyboard {
+        true => KeyboardInteractivity::OnDemand,
+        false => KeyboardInteractivity::None,
+    });
     // First commit without a buffer asks for the first configure.
     layer.commit();
 
@@ -206,6 +221,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         font,
         icons: Vec::new(),
         dnd,
+        ctrl: false,
+        cursor: None,
         children: Vec::new(),
         configured: false,
         probe,
@@ -326,6 +343,10 @@ struct State {
     icons: Vec<icon::DesktopIcon>,
     /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
+    /// The Control modifier of the focused keyboard.
+    ctrl: bool,
+    /// The URI of the cursor icon: where arrow keys start.
+    cursor: Option<String>,
     /// Started apps until they exit; still-running apps are not killed at exit.
     children: Vec<Child>,
     configured: bool,

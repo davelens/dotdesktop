@@ -1,7 +1,9 @@
 //! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the URI of an
 //! icon of the icon grid out after a motion past the drag threshold. A double-click on an icon
 //! opens its entry. Every left press first updates the selection (`State::press_select`); a left
-//! drag on the empty desktop is the rubber band (`select::Band`). The dnd core replaces it in M3.
+//! drag on the empty desktop is the rubber band (`select::Band`); a left press with Ctrl on an
+//! icon toggles it, with no drag or double-click. The seat's keyboards (`keys.rs`) live here with
+//! the pointers. The dnd core replaces it in M3.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -18,12 +20,13 @@ use smithay_client_toolkit::{
         globals::{BindError, GlobalList},
         protocol::{
             wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
-            wl_data_source::WlDataSource, wl_pointer::WlPointer, wl_seat::WlSeat,
-            wl_surface::WlSurface,
+            wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_pointer::WlPointer,
+            wl_seat::WlSeat, wl_surface::WlSurface,
         },
     },
     seat::{
         Capability, SeatHandler, SeatState,
+        keyboard::KeyboardData,
         pointer::{PointerData, PointerEvent, PointerEventKind, PointerHandler},
     },
     shell::WaylandSurface,
@@ -39,6 +42,7 @@ pub struct Dnd {
     seat_state: SeatState,
     devices: Vec<DataDevice>,
     pointers: Vec<WlPointer>,
+    keyboards: Vec<WlKeyboard>,
     /// Last `selected_action` of the current drag, to log only changes.
     action: Option<DndAction>,
     /// The outgoing drag and its URI; dropping it destroys the `wl_data_source`.
@@ -71,6 +75,7 @@ impl Dnd {
             seat_state,
             devices,
             pointers: Vec::new(),
+            keyboards: Vec::new(),
             action: None,
             source: None,
             source_action: None,
@@ -269,13 +274,18 @@ impl SeatHandler for State {
         seat: WlSeat,
         capability: Capability,
     ) {
-        if capability != Capability::Pointer {
-            return;
-        }
         let dnd = self.dnd();
-        match dnd.seat_state.get_pointer(qh, &seat) {
-            Ok(pointer) => dnd.pointers.push(pointer),
-            Err(e) => eprintln!("dnd error {e}"),
+        match capability {
+            Capability::Pointer => match dnd.seat_state.get_pointer(qh, &seat) {
+                Ok(pointer) => dnd.pointers.push(pointer),
+                Err(e) => eprintln!("dnd error {e}"),
+            },
+            // No repeat; the compositor's keymap.
+            Capability::Keyboard => match dnd.seat_state.get_keyboard(qh, &seat, None) {
+                Ok(keyboard) => dnd.keyboards.push(keyboard),
+                Err(e) => eprintln!("warning: keyboard: {e}"),
+            },
+            _ => {}
         }
     }
 
@@ -286,8 +296,13 @@ impl SeatHandler for State {
         seat: WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer {
-            self.dnd().release_pointers(&seat);
+        match capability {
+            Capability::Pointer => self.dnd().release_pointers(&seat),
+            Capability::Keyboard => {
+                self.dnd().release_keyboards(&seat);
+                self.ctrl = false;
+            }
+            _ => {}
         }
     }
 
@@ -295,6 +310,8 @@ impl SeatHandler for State {
         let dnd = self.dnd();
         dnd.devices.retain(|d| d.data().seat() != &seat);
         dnd.release_pointers(&seat);
+        dnd.release_keyboards(&seat);
+        self.ctrl = false;
     }
 }
 
@@ -311,6 +328,20 @@ impl Dnd {
             // `release` exists since wl_pointer version 3.
             if pointer.version() >= 3 {
                 pointer.release();
+            }
+            false
+        });
+    }
+
+    fn release_keyboards(&mut self, seat: &WlSeat) {
+        self.keyboards.retain(|keyboard| {
+            let data = keyboard.data::<KeyboardData<State, ()>>();
+            if data.map(KeyboardData::seat) != Some(seat) {
+                return true;
+            }
+            // `release` exists since wl_keyboard version 3.
+            if keyboard.version() >= 3 {
+                keyboard.release();
             }
             false
         });
@@ -361,6 +392,15 @@ impl PointerHandler for State {
                     let hit = self.icons.iter().position(|icon| {
                         icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
                     });
+                    if let Some(i) = hit.filter(|_| self.ctrl) {
+                        let selected = self.icons[i].selected();
+                        self.apply_changes(vec![(i, !selected)], qh);
+                        self.cursor = Some(self.icons[i].uri.clone());
+                        let dnd = self.dnd();
+                        dnd.last_press = None;
+                        dnd.press = None;
+                        continue;
+                    }
                     let select_on_release = self.press_select(hit, qh);
                     let Some(icon) = hit.map(|i| &self.icons[i]) else {
                         if &event.surface == self.layer.wl_surface() {
@@ -372,6 +412,7 @@ impl PointerHandler for State {
                     };
                     let key = (pointer.clone(), icon.surface.clone());
                     let (entry, uri) = (icon.entry.clone(), icon.uri.clone());
+                    self.cursor = Some(uri.clone());
                     let dnd = self.dnd();
                     if is_double_click(dnd.last_press.take(), &key, time) {
                         dnd.press = None;

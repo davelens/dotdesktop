@@ -1,7 +1,9 @@
 //! Icon selection: a left press selects only the pressed icon, a press on the empty desktop
 //! clears; each selected icon shows a highlight subsurface (see `icon.rs`). A press on an icon of
 //! a multi-selection keeps it until the release. A left drag on the empty desktop is the rubber
-//! band: one rectangle subsurface, and the selection is exactly the icons it touches.
+//! band: one rectangle subsurface, and the selection is exactly the icons it touches. Ctrl+click
+//! toggles one icon (`dnd.rs`); arrow keys move the selection to the nearest icon on the same
+//! column or row (`keys.rs`).
 
 use smithay_client_toolkit::{
     compositor::Region,
@@ -94,8 +96,62 @@ pub fn press_changes(selected: &[bool], hit: Option<usize>) -> Vec<(usize, bool)
     changes
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// The nearest icon strictly in `dir` from `positions[from]` on the same column (`Up` / `Down`)
+/// or row (`Left` / `Right`). Geometry, not index arithmetic: gaps in the grid are skipped.
+pub fn neighbour(positions: &[(i32, i32)], from: usize, dir: Dir) -> Option<usize> {
+    let (fx, fy) = positions[from];
+    positions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(x, y))| {
+            let distance = match dir {
+                Dir::Up if x == fx => fy - y,
+                Dir::Down if x == fx => y - fy,
+                Dir::Left if y == fy => fx - x,
+                Dir::Right if y == fy => x - fx,
+                _ => return None,
+            };
+            (distance > 0).then_some((distance, i))
+        })
+        .min()
+        .map(|(_, i)| i)
+}
+
+/// The icon that an arrow key selects: the first icon when nothing is selected, else the
+/// neighbour of the cursor icon (when selected, else the first selected), or that icon itself at
+/// an edge.
+pub fn arrow_target(
+    selected: &[bool],
+    cursor: Option<usize>,
+    positions: &[(i32, i32)],
+    dir: Dir,
+) -> Option<usize> {
+    if selected.is_empty() {
+        return None;
+    }
+    let Some(first) = selected.iter().position(|&s| s) else {
+        return Some(0);
+    };
+    let from = cursor.filter(|&c| selected[c]).unwrap_or(first);
+    Some(neighbour(positions, from, dir).unwrap_or(from))
+}
+
 impl State {
-    fn selection(&self) -> Vec<bool> {
+    /// The index of the cursor icon; `None` when a watch sync removed it.
+    pub fn cursor_index(&self) -> Option<usize> {
+        let cursor = self.cursor.as_deref()?;
+        self.icons.iter().position(|icon| icon.uri == cursor)
+    }
+
+    pub fn selection(&self) -> Vec<bool> {
         self.icons.iter().map(|icon| icon.selected()).collect()
     }
 
@@ -164,7 +220,7 @@ impl State {
     }
 
     /// Prints and applies the changes with one layer commit; nothing for no change.
-    fn apply_changes(&mut self, changes: Vec<(usize, bool)>, qh: &QueueHandle<State>) {
+    pub fn apply_changes(&mut self, changes: Vec<(usize, bool)>, qh: &QueueHandle<State>) {
         if self.apply_changes_uncommitted(changes, qh) {
             // Sync mode: the new highlights apply with this commit.
             self.layer.commit();
@@ -204,7 +260,48 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, band_changes, press_changes, press_keeps};
+    use super::{Dir, Rect, arrow_target, band_changes, neighbour, press_changes, press_keeps};
+
+    const COLUMN: [(i32, i32); 4] = [(32, 24), (32, 134), (32, 244), (128, 24)];
+
+    #[test]
+    fn neighbour_in_column_and_row() {
+        assert_eq!(neighbour(&COLUMN, 0, Dir::Down), Some(1));
+        assert_eq!(neighbour(&COLUMN, 0, Dir::Up), None);
+        assert_eq!(neighbour(&COLUMN, 0, Dir::Right), Some(3));
+        assert_eq!(neighbour(&COLUMN, 3, Dir::Left), Some(0));
+        assert_eq!(neighbour(&COLUMN, 1, Dir::Right), None);
+        assert_eq!(neighbour(&COLUMN, 2, Dir::Down), None);
+    }
+
+    #[test]
+    fn neighbour_skips_gap() {
+        let positions = [(32, 24), (32, 354), (32, 134)];
+        assert_eq!(neighbour(&positions, 0, Dir::Down), Some(2));
+        assert_eq!(neighbour(&positions, 2, Dir::Down), Some(1));
+    }
+
+    #[test]
+    fn arrow_target_rules() {
+        let p = &COLUMN[..3];
+        assert_eq!(arrow_target(&[], None, &[], Dir::Down), None);
+        assert_eq!(
+            arrow_target(&[false, false], None, &p[..2], Dir::Down),
+            Some(0)
+        );
+        assert_eq!(
+            arrow_target(&[false, true, false], Some(1), p, Dir::Down),
+            Some(2)
+        );
+        assert_eq!(
+            arrow_target(&[true, false, false], Some(2), p, Dir::Down),
+            Some(1)
+        );
+        assert_eq!(
+            arrow_target(&[false, false, true], Some(2), p, Dir::Down),
+            Some(2)
+        );
+    }
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rect { x, y, w, h }

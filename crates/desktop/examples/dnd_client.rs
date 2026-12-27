@@ -8,10 +8,15 @@
 //! Band: `dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...` presses at the first point,
 //! moves to each further point, holds `hold_ms` and releases. Exit: 0 after the release, 2 on a
 //! setup error.
+//! Keys: `dnd_client --keys <step>...` types through a virtual keyboard with a fixed `us` keymap.
+//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `ctrl+a`, `ctrl+click:<x>:<y>`. Exit:
+//! 0 after the steps, 2 on a setup error.
 
 use std::{
     error::Error,
+    fs::File,
     io::{Read, Write},
+    os::fd::AsFd,
     process::ExitCode,
     thread::sleep,
     time::{Duration, Instant},
@@ -47,6 +52,10 @@ use smithay_client_toolkit::{
             single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
             viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         },
+        protocols_misc::zwp_virtual_keyboard_v1::client::{
+            zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+            zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+        },
         protocols_wlr::virtual_pointer::v1::client::{
             zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
             zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
@@ -68,6 +77,15 @@ use smithay_client_toolkit::{
 };
 
 const BTN_LEFT: u32 = 0x110;
+// evdev key codes (linux/input-event-codes.h).
+const KEY_ESC: u32 = 1;
+const KEY_ENTER: u32 = 28;
+const KEY_LEFTCTRL: u32 = 29;
+const KEY_A: u32 = 30;
+const KEY_UP: u32 = 103;
+const KEY_LEFT: u32 = 105;
+const KEY_RIGHT: u32 = 106;
+const KEY_DOWN: u32 = 108;
 const SIZE: u32 = 64;
 const URI_LIST: &str = "text/uri-list";
 /// Motions to the client surface before a drag `enter` is given up.
@@ -83,12 +101,16 @@ const GLOBALS: [&str; 7] = [
 ];
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    let Some((mode, mimes, target, uris, points)) = parse_args(std::env::args().skip(1).collect())
+    let Some((mode, mimes, target, uris, points, steps)) =
+        parse_args(std::env::args().skip(1).collect())
     else {
         eprintln!("usage: dnd_client [--mime <type>] <x> <y> <uri>...");
         eprintln!("       dnd_client --receive <x> <y>");
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
+        eprintln!(
+            "       dnd_client --keys <up|down|left|right|enter|escape|ctrl+a|ctrl+click:<x>:<y>>..."
+        );
         return Ok(ExitCode::from(2));
     };
 
@@ -116,6 +138,20 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let seat = seat_state.seats().next().ok_or("no wl_seat")?;
     let vpointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
     let device = manager.get_data_device(&qh, &seat);
+    let keyboard = match mode {
+        Mode::Keys => {
+            if !present
+                .iter()
+                .any(|g| g.interface == "zwp_virtual_keyboard_manager_v1")
+            {
+                eprintln!("client: missing zwp_virtual_keyboard_manager_v1");
+                return Ok(ExitCode::from(2));
+            }
+            let keyboards = globals.bind::<ZwpVirtualKeyboardManagerV1, _, _>(&qh, 1..=1, ())?;
+            Some(virtual_keyboard(&keyboards, &seat, &qh)?)
+        }
+        _ => None,
+    };
 
     let surface = compositor.create_surface(&qh);
     let viewport = viewporter.get_viewport(&surface, &qh, ());
@@ -142,6 +178,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         uris,
         target,
         points,
+        keyboard,
+        steps,
         conn: conn.clone(),
         qh: qh.clone(),
         mode,
@@ -168,18 +206,73 @@ enum Mode {
     Click(u64),
     /// A press, motions, a hold of this many milliseconds and a release.
     Band(u64),
+    /// The key steps of `Client::steps`.
+    Keys,
 }
 
-/// MIME types and URIs are empty in receive, click and band mode; the further band points are
-/// empty in the other modes.
-type Args = (Mode, Vec<String>, (u32, u32), Vec<String>, Vec<(u32, u32)>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyStep {
+    /// A press and release of this evdev key code.
+    Key(u32),
+    CtrlA,
+    /// A left click at this output position with Control held.
+    CtrlClick(u32, u32),
+}
+
+fn key_step(arg: &str) -> Option<KeyStep> {
+    let code = match arg {
+        "up" => KEY_UP,
+        "down" => KEY_DOWN,
+        "left" => KEY_LEFT,
+        "right" => KEY_RIGHT,
+        "enter" => KEY_ENTER,
+        "escape" => KEY_ESC,
+        "ctrl+a" => return Some(KeyStep::CtrlA),
+        _ => {
+            let (x, y) = arg.strip_prefix("ctrl+click:")?.split_once(':')?;
+            return Some(KeyStep::CtrlClick(x.parse().ok()?, y.parse().ok()?));
+        }
+    };
+    Some(KeyStep::Key(code))
+}
+
+/// MIME types and URIs are empty in receive, click, band and keys mode; the further band points
+/// are empty in the other modes; the key steps are empty outside keys mode.
+type Args = (
+    Mode,
+    Vec<String>,
+    (u32, u32),
+    Vec<String>,
+    Vec<(u32, u32)>,
+    Vec<KeyStep>,
+);
 
 fn parse_args(mut args: Vec<String>) -> Option<Args> {
+    if let [flag, steps @ ..] = args.as_slice()
+        && flag == "--keys"
+    {
+        let steps = steps
+            .iter()
+            .map(|arg| key_step(arg))
+            .collect::<Option<Vec<_>>>()?;
+        if steps.is_empty() {
+            return None;
+        }
+        let none = (Vec::new(), (0, 0), Vec::new(), Vec::new());
+        return Some((Mode::Keys, none.0, none.1, none.2, none.3, steps));
+    }
     if let [flag, x, y] = args.as_slice()
         && flag == "--receive"
     {
         let target = (x.parse().ok()?, y.parse().ok()?);
-        return Some((Mode::Receive, Vec::new(), target, Vec::new(), Vec::new()));
+        return Some((
+            Mode::Receive,
+            Vec::new(),
+            target,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ));
     }
     if let [flag, hold, coords @ ..] = args.as_slice()
         && flag == "--band"
@@ -198,6 +291,7 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
             target,
             Vec::new(),
             points,
+            Vec::new(),
         ));
     }
     if let [flag, x, y, gap] = args.as_slice()
@@ -208,6 +302,7 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
             Mode::Click(gap.parse().ok()?),
             Vec::new(),
             target,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         ));
@@ -231,7 +326,43 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
         (x.parse().ok()?, y.parse().ok()?),
         uris.to_vec(),
         Vec::new(),
+        Vec::new(),
     ))
+}
+
+/// A virtual keyboard with a fixed `us` keymap (no user include paths or `XKB_DEFAULT_*`), and
+/// the Control modifier mask of that keymap.
+fn virtual_keyboard(
+    manager: &ZwpVirtualKeyboardManagerV1,
+    seat: &WlSeat,
+    qh: &QueueHandle<Client>,
+) -> Result<(ZwpVirtualKeyboardV1, u32), Box<dyn Error>> {
+    use xkbcommon::xkb;
+    let mut ctx =
+        xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES | xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
+    ctx.include_path_append("/usr/share/X11/xkb".as_ref());
+    let keymap = xkb::Keymap::new_from_names(
+        &ctx,
+        "evdev",
+        "pc105",
+        "us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .ok_or("client: keymap compile failed")?;
+    let mut text = keymap
+        .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+        .into_bytes();
+    text.push(0);
+    let fd = rustix::fs::memfd_create("dnd_client-keymap", rustix::fs::MemfdFlags::CLOEXEC)?;
+    let mut file = File::from(fd);
+    file.write_all(&text)?;
+    let keyboard = manager.create_virtual_keyboard(seat, qh, ());
+    // 1: xkb_v1.
+    keyboard.keymap(1, file.as_fd(), text.len() as u32);
+    let ctrl = 1 << keymap.mod_get_index(xkb::MOD_NAME_CTRL);
+    Ok((keyboard, ctrl))
 }
 
 /// Each step waits for the event that it names.
@@ -266,6 +397,10 @@ enum Step {
     BandSync,
     /// Band: the sync after the release.
     BandReleasedSync,
+    /// Keys: the sync after the keymap.
+    KeysSync,
+    /// Keys: the sync after the steps.
+    KeysSentSync,
 }
 
 struct Client {
@@ -286,6 +421,9 @@ struct Client {
     target: (u32, u32),
     /// Band: the points after `target`.
     points: Vec<(u32, u32)>,
+    /// Keys: the virtual keyboard and its Control modifier mask.
+    keyboard: Option<(ZwpVirtualKeyboardV1, u32)>,
+    steps: Vec<KeyStep>,
     conn: Connection,
     qh: QueueHandle<Client>,
     mode: Mode,
@@ -347,6 +485,10 @@ impl Client {
                 self.move_to(self.target);
                 self.sync();
             }
+            Mode::Keys => {
+                self.step = Step::KeysSync;
+                self.sync();
+            }
             Mode::Send => {
                 self.step = Step::Enter;
                 self.move_to((SIZE / 2, SIZE / 2));
@@ -356,6 +498,56 @@ impl Client {
 
     fn sync(&self) {
         self.conn.display().sync(&self.qh, ());
+    }
+
+    fn flush(&mut self) -> bool {
+        if let Err(e) = self.conn.flush() {
+            eprintln!("client: flush error {e}");
+            self.exit = Some(2);
+            return false;
+        }
+        true
+    }
+
+    /// wlroots does not update the modifiers from a virtual keyboard's keys, so the modifiers
+    /// are sent too, as `wtype` does.
+    fn key_step(&mut self, step: KeyStep) -> bool {
+        let Some((keyboard, ctrl)) = self.keyboard.clone() else {
+            return false;
+        };
+        let start = self.start;
+        let key = |code, state| keyboard.key(start.elapsed().as_millis() as u32, code, state);
+        match step {
+            KeyStep::Key(code) => {
+                key(code, 1);
+                key(code, 0);
+            }
+            KeyStep::CtrlA => {
+                key(KEY_LEFTCTRL, 1);
+                keyboard.modifiers(ctrl, 0, 0, 0);
+                key(KEY_A, 1);
+                key(KEY_A, 0);
+                key(KEY_LEFTCTRL, 0);
+                keyboard.modifiers(0, 0, 0, 0);
+            }
+            KeyStep::CtrlClick(x, y) => {
+                key(KEY_LEFTCTRL, 1);
+                keyboard.modifiers(ctrl, 0, 0, 0);
+                if !self.flush() {
+                    return false;
+                }
+                sleep(Duration::from_millis(50));
+                self.move_to((x, y));
+                self.click();
+                if !self.flush() {
+                    return false;
+                }
+                sleep(Duration::from_millis(50));
+                key(KEY_LEFTCTRL, 0);
+                keyboard.modifiers(0, 0, 0, 0);
+            }
+        }
+        self.flush()
     }
 }
 
@@ -539,6 +731,20 @@ impl Dispatch<WlCallback, ()> for Client {
                 println!("client band released");
                 client.exit = Some(0);
             }
+            Step::KeysSync => {
+                // As before the receive press: the new keyboard and pointer must reach the desktop first.
+                sleep(Duration::from_millis(50));
+                for step in client.steps.clone() {
+                    if !client.key_step(step) {
+                        return;
+                    }
+                    sleep(Duration::from_millis(50));
+                }
+                println!("client keys sent");
+                client.step = Step::KeysSentSync;
+                client.sync();
+            }
+            Step::KeysSentSync => client.exit = Some(0),
             Step::PressSync => {
                 client.step = Step::DragEnter;
                 client.tries = 1;
@@ -801,5 +1007,7 @@ delegate_noop!(Client: WpSinglePixelBufferManagerV1);
 delegate_noop!(Client: ignore WlBuffer);
 delegate_noop!(Client: ZwlrVirtualPointerManagerV1);
 delegate_noop!(Client: ZwlrVirtualPointerV1);
+delegate_noop!(Client: ZwpVirtualKeyboardManagerV1);
+delegate_noop!(Client: ZwpVirtualKeyboardV1);
 delegate_registry!(Client);
 smithay_client_toolkit::delegate_dispatch2!(Client);

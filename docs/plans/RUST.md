@@ -139,6 +139,8 @@ Optional globals, with fallbacks:
 | `wp_cursor_shape_manager_v1` | Cursor shapes without a cursor theme | Load the cursor theme with `wayland-cursor` |
 | `zwp_text_input_manager_v3` | IME during rename | Plain keyboard input |
 
+Keyboard: `zwlr_layer_shell_v1` version 4 or more gives keyboard interactivity `on_demand` (a click on the desktop gives it the keyboard). Older versions run without a keyboard and log a warning: `on_demand` on them is the `invalid_keyboard_interactivity` protocol error (M2c).
+
 Compositor identity (first match):
 
 | Check | Compositor |

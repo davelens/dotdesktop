@@ -184,6 +184,7 @@ for line in \
   "capability single_pixel_buffer=yes" \
   "capability viewporter=yes" \
   "background=SinglePixel" \
+  "keyboard=on_demand" \
   "configured 1280x720"; do
   grep -qxF "$line" "$tmp/probe.log" || fail "probe lacks '$line'"
 done
@@ -575,6 +576,66 @@ actual=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep '^open ' || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "open lines differ: $actual"
 tail -n +$((mark + 1)) "$tmp/run.log" | sed -n 's/^\(open \|child \|smoke-open \|warning: open \)/smoke: run: &/p'
 [[ $bus == no ]] || sed -n 's/^fm1 /smoke: fm1: &/p' "$tmp/fm1.log"
+
+# Keyboard: a virtual keyboard per step, on the M1c grid. The last double-click's first press
+# selected Folder (bus=yes) or notes.qqq (bus=no).
+if [[ $bus == yes ]]; then prior=$folder_sel_uri; else prior=file://$tmp/desktop/notes.qqq; fi
+notes_uri=file://$tmp/desktop/notes.qqq
+# keys <n> <count> <step>...: the keys client in the foreground; 'sel' holds the key, selection
+# and open lines after its mark, once there are <count>.
+keys() {
+  local n=$1 count=$2 status=0
+  shift 2
+  mark=$(wc -l <"$tmp/run.log")
+  timeout 10 "$client" --keys "$@" >"$tmp/client-keys$n.log" 2>&1 || status=$?
+  [[ $status -eq 0 ]] || fail "keys step $n: client exit $status"
+  grep -qxF "client keys sent" "$tmp/client-keys$n.log" || fail "keys step $n: no 'client keys sent'"
+  for _ in $(seq 100); do
+    sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(key |select |unselect |selected=|open )' || true)
+    [[ $(grep -c . <<<"$sel") -ge $count ]] && break
+    sleep 0.1
+  done
+  sed 's/^/smoke: run: /' <<<"$sel"
+}
+keys 1 10 escape down down
+expect_sel "keys arrows" "key action=clear" "unselect uri=$prior" "selected=0" \
+  "key action=down" "select uri=$b_uri" "selected=1" \
+  "key action=down" "unselect uri=$b_uri" "select uri=$folder_sel_uri" "selected=1"
+pixels 104 30 000000 104 140 $highlight
+echo "smoke: keys arrows ok"
+
+keys 2 6 up up right
+expect_sel "keys edge" "key action=up" "unselect uri=$folder_sel_uri" "select uri=$b_uri" \
+  "selected=1" "key action=up" "key action=right"
+pixels 104 30 $highlight 104 140 000000
+echo "smoke: keys edge ok"
+
+keys 3 9 ctrl+click:64:166 ctrl+a ctrl+click:64:166
+expect_sel "keys ctrl" "select uri=$folder_sel_uri" "selected=2" "key action=select-all" \
+  "select uri=$icon_uri" "select uri=$notes_uri" "select uri=$long_uri" "selected=5" \
+  "unselect uri=$folder_sel_uri" "selected=4"
+! tail -n +$((mark + 1)) "$tmp/run.log" | grep -q '^dnd source start' || fail "keys ctrl: drag started"
+pixels 104 30 $highlight 104 140 000000 104 250 $highlight
+echo "smoke: keys ctrl ok"
+
+keys 4 15 escape down ctrl+click:64:386 enter
+kpid=$(sed -n "s|^open uri=$b_uri mime=text/plain app=smoke-open\.desktop pid=\([0-9]*\)\$|\1|p" <<<"$sel")
+expect_sel "keys open" "key action=clear" "unselect uri=$b_uri" "unselect uri=$icon_uri" \
+  "unselect uri=$notes_uri" "unselect uri=$long_uri" "selected=0" \
+  "key action=down" "select uri=$b_uri" "selected=1" "select uri=$notes_uri" "selected=2" \
+  "key action=open" "open uri=$b_uri mime=text/plain app=smoke-open.desktop pid=$kpid" \
+  "open uri=$notes_uri mime=application/octet-stream app=none"
+after "$mark" "^smoke-open argc=1 arg=$tmp/desktop/b\.txt sigblk=0000000000000000\$" ||
+  fail "keys open: no 'smoke-open' line"
+after "$mark" "^child pid=$kpid exit=0\$" || fail "keys open: no 'child pid=$kpid exit=0'"
+for _ in $(seq 100); do
+  pgrep -P "$desk_pid" >/dev/null || break
+  sleep 0.1
+done
+! pgrep -P "$desk_pid" >/dev/null || fail "keys open: the desktop still has a child"
+echo "smoke: keys open ok"
+grep -q '^keyboard enter$' "$tmp/run.log" || fail "no 'keyboard enter' line"
+grep -nE '^(keyboard (enter|leave)|key action=)' "$tmp/run.log" | sed 's/^/smoke: run: /'
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
