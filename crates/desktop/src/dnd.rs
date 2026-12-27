@@ -1,6 +1,7 @@
 //! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the URI of an
 //! icon of the icon grid out after a motion past the drag threshold. A double-click on an icon
-//! opens its entry. The dnd core replaces it in M3.
+//! opens its entry. Every left press first updates the selection (`State::press_select`). The
+//! dnd core replaces it in M3.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -351,9 +352,11 @@ impl PointerHandler for State {
                     serial,
                     time,
                 } => {
-                    let Some(icon) = self.icons.iter().find(|icon| {
+                    let hit = self.icons.iter().position(|icon| {
                         icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
-                    }) else {
+                    });
+                    self.press_select(hit, qh);
+                    let Some(icon) = hit.map(|i| &self.icons[i]) else {
                         continue;
                     };
                     let key = (pointer.clone(), icon.surface.clone());

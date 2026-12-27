@@ -267,6 +267,45 @@ else
   echo "smoke: skip pixel check (grim not found)"
 fi
 
+# Selection: two slow clicks per step on the fresh grid with nothing selected.
+# Highlight #3584e4 at alpha 0x80 over the black headless background.
+highlight=1a4272
+# click_select <n> <x> <y>: slow clicks at (x, y); 'sel' holds the selection lines after them.
+click_select() {
+  local mark status=0
+  mark=$(wc -l <"$tmp/run.log")
+  timeout 10 "$client" --click "$2" "$3" 600 >"$tmp/client-sel$1.log" 2>&1 || status=$?
+  [[ $status -eq 0 ]] || fail "select step $1: client exit $status"
+  grep -qxF "client clicked" "$tmp/client-sel$1.log" || fail "select step $1: no 'client clicked'"
+  after "$mark" '^selected=' || fail "select step $1: no 'selected=' line"
+  sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(select |unselect |selected=)' || true)
+  ! tail -n +$((mark + 1)) "$tmp/run.log" | grep -q '^open ' || fail "select step $1: open line"
+  sed 's/^/smoke: run: /' <<<"$sel"
+}
+# expect_sel <step> <line>...: 'sel' is exactly the given lines.
+expect_sel() {
+  local step=$1
+  shift
+  [[ $sel == "$(printf '%s\n' "$@")" ]] || fail "select $step: lines differ: $sel"
+}
+click_select 1 64 56
+expect_sel icon "select uri=file://$tmp/desktop/b.txt" "selected=1"
+pixels 104 30 $highlight 104 140 000000
+echo "smoke: select icon ok"
+click_select 2 64 166
+expect_sel other "unselect uri=file://$tmp/desktop/b.txt" "select uri=file://$tmp/desktop/Folder" "selected=1"
+pixels 104 30 000000 104 140 $highlight
+echo "smoke: select other ok"
+click_select 3 104 140
+expect_sel margin "unselect uri=file://$tmp/desktop/Folder" "selected=0"
+pixels 104 140 000000
+echo "smoke: select margin ok"
+click_select 4 64 56
+expect_sel "clear (select)" "select uri=file://$tmp/desktop/b.txt" "selected=1"
+click_select 5 640 360
+expect_sel clear "unselect uri=file://$tmp/desktop/b.txt" "selected=0"
+echo "smoke: select clear ok"
+
 # Accepted drop: the URIs point into $tmp and are only logged, never opened.
 status=0
 timeout 10 "$client" 640 360 "file://$tmp/drop%20one.txt" "file://$tmp/two.txt" \

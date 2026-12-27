@@ -4,6 +4,7 @@ mod label;
 mod open;
 mod platform;
 mod raster;
+mod select;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -136,22 +137,37 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let folder_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFFE5_A50A, &qh)?;
 
     let surface = compositor_state.create_surface(&qh);
-    let viewport = match strategy {
+    let viewporter = match strategy {
         BackgroundStrategy::FullShm => None,
-        _ => Some(
-            globals
-                .bind::<WpViewporter, _, _>(&qh, 1..=1, ())?
-                .get_viewport(&surface, &qh, ()),
-        ),
+        _ => Some(globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ())?),
     };
-    let buffer = match strategy {
-        BackgroundStrategy::SinglePixel => Some(
-            globals
-                .bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?
-                .create_u32_rgba_buffer(0, 0, 0, 0, &qh, ()),
+    let viewport = viewporter
+        .as_ref()
+        .map(|viewporter| viewporter.get_viewport(&surface, &qh, ()));
+    let (buffer, highlight_buffer) = match strategy {
+        BackgroundStrategy::SinglePixel => {
+            let manager = globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?;
+            // Premultiplied 32-bit channels of HIGHLIGHT.
+            let [a, r, g, b] = HIGHLIGHT.to_be_bytes().map(|c| u32::from(c) * 0x0101_0101);
+            (
+                Some(manager.create_u32_rgba_buffer(0, 0, 0, 0, &qh, ())),
+                manager.create_u32_rgba_buffer(r, g, b, a, &qh, ()),
+            )
+        }
+        BackgroundStrategy::TinyShm => (
+            Some(solid_shm_buffer(&shm, 1, 1, 0, &qh)?),
+            solid_shm_buffer(&shm, 1, 1, HIGHLIGHT, &qh)?,
         ),
-        BackgroundStrategy::TinyShm => Some(solid_shm_buffer(&shm, 1, 1, 0, &qh)?),
-        BackgroundStrategy::FullShm => None,
+        BackgroundStrategy::FullShm => (
+            None,
+            solid_shm_buffer(
+                &shm,
+                icon::CELL_W as u32,
+                icon::CELL_H as u32,
+                HIGHLIGHT,
+                &qh,
+            )?,
+        ),
     };
 
     let layer =
@@ -175,6 +191,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         layer,
         viewport,
         buffer,
+        compositor_state,
+        viewporter,
+        highlight_buffer,
         subcompositor,
         file_buffer,
         folder_buffer,
@@ -235,6 +254,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Selection highlight colour, premultiplied ARGB: Adwaita accent blue #3584e4 at alpha 0x80.
+const HIGHLIGHT: u32 = 0x801A_4272;
+
 /// An ARGB8888 buffer filled with one premultiplied colour; `0` is fully transparent.
 fn solid_shm_buffer(
     shm: &Shm,
@@ -280,6 +302,11 @@ struct State {
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     buffer: Option<WlBuffer>,
+    compositor_state: CompositorState,
+    /// `None` when the compositor lacks `wp_viewporter`.
+    viewporter: Option<WpViewporter>,
+    /// Shared by all selection highlights: 1×1 scaled by a viewport, or cell-size without one.
+    highlight_buffer: WlBuffer,
     subcompositor: SubcompositorState,
     /// Placeholder rasters, one per kind, for entries without a theme icon.
     file_buffer: WlBuffer,
@@ -559,7 +586,7 @@ impl ProvidesRegistryState for State {
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpSinglePixelBufferManagerV1);
-// Background and icon buffers are never written after creation, so `release` needs no action.
+// Background, icon and highlight buffers are never written after creation, so `release` needs no action.
 delegate_noop!(State: ignore WlBuffer);
 delegate_registry!(State);
 smithay_client_toolkit::delegate_dispatch2!(State);
