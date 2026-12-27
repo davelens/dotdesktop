@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M1c — Labels
+Next: M1d — inotify watch
 
 ## Ask
 
@@ -41,11 +41,16 @@ Workspace, `bin/check`, platform detection, transparent layer surface, drag and 
 
 ### M1 — Icon grid (open)
 
-`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b (done), M1c, M1d, M1e, M1f.
+`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b (done), M1c (done), M1d, M1e, M1f.
 
 Follow-ups (from the [M1b Outcome](desktop-m1b-goal.md#outcome)):
 
 - The icon theme is fixed to `Adwaita` (then `hicolor`). Read the user's icon theme setting (for example `gtk-icon-theme-name` in `~/.config/gtk-3.0/settings.ini`, or the `org.freedesktop.appearance` portal) when another theme is needed.
+
+Follow-ups (from the [M1c Outcome](desktop-m1c-goal.md#outcome)):
+
+- The label font is fixed to fontconfig's `sans-serif`. Read the user's font setting (for example `gtk-font-name` or the `org.gnome.desktop.interface` `font-name` through the `org.freedesktop.appearance` portal) when another font is needed.
+- Labels have no shaping and no font fallback: names in complex scripts draw wrong and chars without a glyph draw `.notdef`. Use a shaping crate and fontconfig fallback when such names matter.
 
 ### M2 — Interaction (open)
 
@@ -77,7 +82,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M0c | Outgoing drag from one test icon subsurface, test client receives URIs, RSS recorded, user's Nautilus and niri hand check | M0b | [brief](desktop-m0c-goal.md) | done |
 | M1a | `fileops` crate, placeholder icon grid from the desktop folder, drag from any icon, fixture smoke test | M0c | [brief](desktop-m1a-goal.md) | done |
 | M1b | MIME type per entry (shared-mime-info globs, `inode/directory`) and theme icons (hicolor, Adwaita; PNG and SVG), one shared raster per MIME type and size | M1a | [brief](desktop-m1b-goal.md) | done |
-| M1c | Labels: the file name under the icon, 96×110 icon buffers | M1b | — | open |
+| M1c | Labels: the file name under the icon in a 96 px wide label subsurface (ab_glyph, fontconfig `sans-serif`) | M1b | [brief](desktop-m1c-goal.md) | done |
 | M1d | inotify watch: create, delete and rename in the desktop folder update the grid | M1c | — | open |
 | M1e | Double-click on a file opens it through `mimeapps.list` and its `.desktop` entry; fixture smoke test | M1d | — | open |
 | M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | — | open |

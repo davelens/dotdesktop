@@ -22,7 +22,7 @@ A desktop icon layer for Wayland:
 | 2D drawing | `tiny-skia` |
 | SVG icons | `resvg` |
 | PNG and other images | `image` (only the needed format features) |
-| Text layout | `cosmic-text` or `parley` |
+| Text layout | `ab_glyph` (glyph drawing; own line breaking) |
 | Folder watching | `notify` (inotify) |
 
 Rust builds for glibc and musl. Verify each crate before you add it (see `project-conventions`).
@@ -185,7 +185,7 @@ The largest cost is screen buffers. One 3840×2160 ARGB buffer is 33 MB. Double 
 
 1. The layer surface (layer `bottom`, anchored on all edges) uses a 1×1 transparent buffer from `wp_single_pixel_buffer_v1`. `wp_viewporter` scales it to the output size.
 2. The input region covers the full surface, so clicks on the empty desktop work.
-3. Each icon is a `wl_subsurface` with its own small buffer. A 96×110 px icon is approximately 42 KB.
+3. Each icon is a `wl_subsurface`. All icons of one MIME type share one 64×64 raster `wl_buffer` (16 KB). Each icon has a label `wl_subsurface` (a child of the icon) with its own 96 px wide buffer, as high as its text: approximately 5 KB for one line and 10 KB for two.
 4. The selection rectangle during a rubber-band drag is one more subsurface. Destroy it after the drag.
 5. The wallpaper stays in `swaybg` (or the wallpaper tool of the compositor). The compositor composites the layers.
 

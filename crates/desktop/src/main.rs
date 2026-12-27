@@ -1,9 +1,10 @@
 mod dnd;
 mod icon;
+mod label;
 mod platform;
 mod raster;
 
-use std::{collections::HashMap, error::Error, path::PathBuf, process::ExitCode};
+use std::{collections::HashMap, error::Error, fs, path::PathBuf, process::ExitCode};
 
 use calloop::{
     EventLoop,
@@ -108,6 +109,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let mime_db = fileops::MimeDb::load(&fileops::data_dirs(env));
     // shortcut: fixed Adwaita theme, read the user's icon theme setting when another theme is needed
     let theme = fileops::IconTheme::load("Adwaita", &fileops::icon_dirs(env));
+    let font = label::find_font();
+    match &font {
+        Some(path) => println!("font path={}", path.display()),
+        None => println!("font none"),
+    }
 
     let compositor_state = CompositorState::bind(&globals, &qh)?;
     let layer_shell = LayerShell::bind(&globals, &qh)?;
@@ -163,6 +169,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         entries,
         mime_db,
         theme,
+        font,
         icons: Vec::new(),
         dnd,
         configured: false,
@@ -237,6 +244,8 @@ struct State {
     entries: Vec<fileops::Entry>,
     mime_db: fileops::MimeDb,
     theme: fileops::IconTheme,
+    /// Label font file, read only while labels are drawn.
+    font: Option<PathBuf>,
     icons: Vec<icon::DesktopIcon>,
     /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
@@ -275,6 +284,20 @@ impl LayerShellHandler for State {
         if !self.configured {
             // One icon lookup and one raster per MIME type, shared by its icons.
             let mut rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)> = HashMap::new();
+            // Font bytes live only until the labels are drawn.
+            let font_data = self.font.clone().and_then(|path| match fs::read(&path) {
+                Ok(data) => Some((path, data)),
+                Err(e) => {
+                    eprintln!("warning: font {}: {e}", path.display());
+                    None
+                }
+            });
+            let font = font_data.as_ref().and_then(|(path, data)| {
+                ab_glyph::FontRef::try_from_slice(data)
+                    .map_err(|e| eprintln!("warning: font {}: {e}", path.display()))
+                    .ok()
+            });
+            let mut labels = 0;
             // shortcut: layout from the first configure, re-lay out on output changes in M5
             self.icons = std::mem::take(&mut self.entries)
                 .into_iter()
@@ -308,11 +331,35 @@ impl LayerShellHandler for State {
                         "icon x={x} y={y} size={} mime={mime} icon={path} uri={uri}",
                         icon::SIZE
                     );
-                    icon::DesktopIcon::new(&self.subcompositor, surface, (x, y), buffer, uri, qh)
+                    let label = font.as_ref().map(|font| {
+                        let label = label::render(font, &entry.name);
+                        let (lx, ly) = (x + icon::LABEL_OFFSET.0, y + icon::LABEL_OFFSET.1);
+                        println!(
+                            "label x={lx} y={ly} w={} h={} lines={} elided={} name={}",
+                            label::WIDTH,
+                            label.height,
+                            label.lines,
+                            if label.elided { "yes" } else { "no" },
+                            entry.name
+                        );
+                        labels += 1;
+                        let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
+                        shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
+                            .expect("create label wl_shm buffer")
+                    });
+                    icon::DesktopIcon::new(
+                        &self.subcompositor,
+                        surface,
+                        (x, y),
+                        buffer,
+                        label,
+                        uri,
+                        qh,
+                    )
                 })
                 .collect();
             let made = rasters.values().filter(|(_, b)| b.is_some()).count();
-            println!("icons={} rasters={made}", self.icons.len());
+            println!("icons={} rasters={made} labels={labels}", self.icons.len());
         }
         self.layer.commit();
 

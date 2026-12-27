@@ -17,20 +17,27 @@ const MARGIN: i32 = 16;
 /// Offset of the icon square in its cell.
 const ICON_X: i32 = 16;
 const ICON_Y: i32 = 8;
+/// Top-left corner of the label relative to the icon square.
+pub const LABEL_OFFSET: (i32, i32) = (-ICON_X, SIZE as i32 + 4);
 
 pub struct DesktopIcon {
     pub surface: WlSurface,
     _subsurface: WlSubsurface,
+    /// Label surface, a child of `surface`.
+    pub label: Option<WlSurface>,
+    /// Kept for M1d, which destroys them with the icon.
+    _label_parts: Option<(WlSubsurface, WlBuffer)>,
     pub uri: String,
 }
 
 impl DesktopIcon {
-    /// `buffer` is shared by all icons of one kind.
+    /// `buffer` is shared by all icons of one kind; `label` belongs to this icon.
     pub fn new(
         subcompositor: &SubcompositorState,
         parent: &WlSurface,
         (x, y): (i32, i32),
         buffer: &WlBuffer,
+        label: Option<WlBuffer>,
         uri: String,
         qh: &QueueHandle<State>,
     ) -> DesktopIcon {
@@ -38,11 +45,23 @@ impl DesktopIcon {
         subsurface.set_position(x, y);
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        let label = label.map(|buffer| {
+            let (subsurface, label) = subcompositor.create_subsurface(surface.clone(), qh);
+            subsurface.set_position(LABEL_OFFSET.0, LABEL_OFFSET.1);
+            label.attach(Some(&buffer), 0, 0);
+            label.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            // Sync mode: the icon's commit below applies it.
+            label.commit();
+            (label, (subsurface, buffer))
+        });
         // Sync mode: the parent's next commit shows it.
         surface.commit();
+        let (label, label_parts) = label.unzip();
         DesktopIcon {
             surface,
             _subsurface: subsurface,
+            label,
+            _label_parts: label_parts,
             uri,
         }
     }

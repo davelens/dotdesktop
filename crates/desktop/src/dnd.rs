@@ -322,10 +322,13 @@ impl PointerHandler for State {
             else {
                 continue;
             };
-            let Some(icon) = self.icons.iter().find(|icon| icon.surface == event.surface) else {
+            let Some(icon) = self.icons.iter().find(|icon| {
+                icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
+            }) else {
                 continue;
             };
-            let (surface, uri) = (icon.surface.clone(), icon.uri.clone());
+            // The origin must be the pressed surface: it holds the implicit grab.
+            let (surface, uri) = (event.surface.clone(), icon.uri.clone());
             let dnd = self.dnd();
             if dnd.source.is_some() {
                 continue;

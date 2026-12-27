@@ -49,7 +49,10 @@ client=target/debug/examples/dnd_client
 # Fixture desktop folder: the desktop never sees the real home folders.
 mkdir -p "$tmp/desktop/Folder"
 touch "$tmp/desktop/icon file.txt" "$tmp/desktop/b.txt" "$tmp/desktop/notes.qqq" "$tmp/desktop/.hidden"
-# Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home is never created.
+long_name="zebra notes with a file name far too long for two lines.txt"
+touch "$tmp/desktop/$long_name"
+# Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home holds only the
+# fontconfig cache that fc-match may create there.
 share=$PWD/tests/smoke/share
 
 # -V: the socket name is an INFO log line.
@@ -69,10 +72,17 @@ echo "smoke: headless sway on $WAYLAND_DISPLAY"
 
 # The icon URIs point into $tmp; nobody opens them.
 icon_uri="file://$tmp/desktop/icon%20file.txt"
+long_uri="file://$tmp/desktop/${long_name// /%20}"
+if command -v fc-match >/dev/null; then
+  labels=5
+else
+  labels=0
+  echo "smoke: skip label check (fc-match not found)"
+fi
 
 # The probe reads the real system MIME and icon data, nothing from the real home.
 status=0
-timeout 10 env -u XDG_DATA_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
+timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "probe exit $status"
 for line in \
   "compositor=sway" \
@@ -90,7 +100,8 @@ if [[ -f /usr/share/icons/Adwaita/index.theme && -f /usr/share/mime/globs2 ]]; t
     "icon x=32 y=134 size=64 mime=inode/directory icon=$adwaita/inode-directory.svg uri=file://$tmp/desktop/Folder"
     "icon x=32 y=244 size=64 mime=text/plain icon=$adwaita/text-x-generic.svg uri=$icon_uri"
     "icon x=32 y=354 size=64 mime=application/octet-stream icon=$adwaita/application-x-generic.svg uri=file://$tmp/desktop/notes.qqq"
-    "icons=4 rasters=3"
+    "icon x=32 y=464 size=64 mime=text/plain icon=$adwaita/text-x-generic.svg uri=$long_uri"
+    "icons=5 rasters=3 labels=$labels"
   )
   actual=$(grep -xF "${expected[@]/#/-e}" "$tmp/probe.log" || true)
   [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "system theme lines differ: $actual"
@@ -99,25 +110,41 @@ else
   echo "smoke: skip system theme check (Adwaita not found)"
 fi
 
-env -u XDG_DATA_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
 expected=(
-  "desktop dir=$tmp/desktop entries=4"
+  "desktop dir=$tmp/desktop entries=5"
   "icon x=32 y=24 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=file://$tmp/desktop/b.txt"
   "icon x=32 y=134 size=64 mime=inode/directory icon=$share/icons/hicolor/48x48/places/folder.png uri=file://$tmp/desktop/Folder"
   "icon x=32 y=244 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=$icon_uri"
   "icon x=32 y=354 size=64 mime=application/octet-stream icon=none uri=file://$tmp/desktop/notes.qqq"
-  "icons=4 rasters=2"
+  "icon x=32 y=464 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=$long_uri"
+  "icons=5 rasters=2 labels=$labels"
 )
 actual=$(grep -xF "${expected[@]/#/-e}" "$tmp/run.log" || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "grid lines differ: $actual"
 ! grep -qF ".hidden" "$tmp/run.log" || fail "hidden entry listed"
-sed -n 's/^\(desktop\|icon\|icons=\)/smoke: run: &/p' "$tmp/run.log"
+if [[ $labels -gt 0 ]]; then
+  [[ $(grep -cE '^font path=/' "$tmp/run.log") -eq 1 ]] || fail "no single 'font path=/' line"
+  expected=(
+    '^label x=16 y=92 w=96 h=[0-9]+ lines=1 elided=no name=b\.txt$'
+    '^label x=16 y=202 w=96 h=[0-9]+ lines=1 elided=no name=Folder$'
+    '^label x=16 y=312 w=96 h=[0-9]+ lines=[12] elided=no name=icon file\.txt$'
+    '^label x=16 y=422 w=96 h=[0-9]+ lines=1 elided=no name=notes\.qqq$'
+    '^label x=16 y=532 w=96 h=[0-9]+ lines=2 elided=yes name=zebra notes with a file name far too long for two lines\.txt$'
+  )
+  mapfile -t actual < <(grep '^label ' "$tmp/run.log")
+  [[ ${#actual[@]} -eq ${#expected[@]} ]] || fail "label lines: ${actual[*]}"
+  for i in "${!expected[@]}"; do
+    [[ ${actual[$i]} =~ ${expected[$i]} ]] || fail "label line '${actual[$i]}' does not match '${expected[$i]}'"
+  done
+fi
+sed -n 's/^\(desktop\|font\|icon\|icons=\|label\)/smoke: run: &/p' "$tmp/run.log"
 
 # Pixel check, before the first client covers part of b.txt: icon centres.
 if command -v grim >/dev/null; then
-  for check in "64 56 26a269" "64 166 c01c28" "64 276 26a269" "64 386 3584e4"; do
+  for check in "64 56 26a269" "64 166 c01c28" "64 276 26a269" "64 386 3584e4" "64 496 26a269"; do
     read -r x y want <<<"$check"
     rgb=
     for try in $(seq 20); do
@@ -129,6 +156,19 @@ if command -v grim >/dev/null; then
     echo "smoke: pixel x=$x y=$y rgb=$rgb"
     echo "smoke: pixel tries=$try"
   done
+  if [[ $labels -gt 0 ]]; then
+    # First line of the b.txt label: white text over the black headless background.
+    lit=
+    for try in $(seq 20); do
+      lit=$(grim -g "16,92 96x12" -t ppm - | tail -c $((96 * 12 * 3)) | od -An -v -tu1 -w3 |
+        awk '$1 >= 128 && $2 >= 128 && $3 >= 128 { n++ } END { print n + 0 }' || true)
+      [[ $lit -gt 0 ]] && break
+      sleep 0.1
+    done
+    [[ $lit -gt 0 ]] || fail "label pixel x=16 y=92: no white pixel"
+    echo "smoke: label pixel x=16 y=92 ok"
+    echo "smoke: label pixel tries=$try lit=$lit"
+  fi
 else
   echo "smoke: skip pixel check (grim not found)"
 fi
@@ -181,6 +221,27 @@ for line in \
 done
 ! grep -qxF "dnd source cancelled" "$tmp/run.log" || fail "outgoing drag: source cancelled"
 sed 's/^/smoke: client: /' "$tmp/client3.log"
+
+# Label drag: from the icon file.txt label at (16, 312) starts the drag of its icon.
+if [[ $labels -gt 0 ]]; then
+  status=0
+  timeout 10 "$client" --receive 64 320 >"$tmp/client4.log" 2>&1 || status=$?
+  [[ $status -eq 0 ]] || fail "label drag: client exit $status"
+  for line in \
+    "client enter mimes=text/uri-list source_actions=copy" \
+    "client uri=$icon_uri" \
+    "client received"; do
+    grep -qxF "$line" "$tmp/client4.log" || fail "label drag: client lacks '$line'"
+  done
+  for _ in $(seq 100); do
+    [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 2 ]] && break
+    sleep 0.1
+  done
+  [[ $(grep -cxF "dnd source start uri=$icon_uri" "$tmp/run.log") -eq 2 ]] || fail "label drag: not two 'dnd source start'"
+  [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -eq 2 ]] || fail "label drag: not two 'dnd source finished'"
+  ! grep -qxF "dnd source cancelled" "$tmp/run.log" || fail "label drag: source cancelled"
+  sed 's/^/smoke: client: /' "$tmp/client4.log"
+fi
 grep '^dnd ' "$tmp/run.log" | sed 's/^/smoke: run: /'
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
