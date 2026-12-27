@@ -42,7 +42,9 @@ wait_for() {
 }
 
 cargo build --quiet
+cargo build --quiet --examples
 bin=target/debug/dotdesktop
+client=target/debug/examples/dnd_client
 
 # -V: the socket name is an INFO log line.
 env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY \
@@ -75,6 +77,35 @@ sed 's/^/smoke: probe: /' "$tmp/probe.log"
 "$bin" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
+
+# Accepted drop: the URIs point into $tmp and are only logged, never opened.
+status=0
+timeout 10 "$client" 640 360 "file://$tmp/drop%20one.txt" "file://$tmp/two.txt" \
+  >"$tmp/client1.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "accepted drop: client exit $status"
+grep -qxF "client finished" "$tmp/client1.log" || fail "accepted drop: no 'client finished'"
+wait_for "$tmp/run.log" '^dnd finished' || fail "accepted drop: no 'dnd finished'"
+for line in \
+  "dnd enter mimes=text/uri-list,text/plain;charset=utf-8 source_actions=copy,move" \
+  "dnd action=copy" \
+  "dnd drop x=640 y=360" \
+  "dnd uri=file://$tmp/drop%20one.txt" \
+  "dnd uri=file://$tmp/two.txt"; do
+  grep -qxF "$line" "$tmp/run.log" || fail "accepted drop: log lacks '$line'"
+done
+
+# Rejected drop: no text/uri-list on offer.
+status=0
+timeout 10 "$client" --mime text/plain 640 360 "file://$tmp/three.txt" \
+  >"$tmp/client2.log" 2>&1 || status=$?
+[[ $status -eq 1 ]] || fail "rejected drop: client exit $status"
+grep -qxF "client cancelled" "$tmp/client2.log" || fail "rejected drop: no 'client cancelled'"
+for line in "dnd enter mimes=text/plain source_actions=copy,move" "dnd reject"; do
+  grep -qxF "$line" "$tmp/run.log" || fail "rejected drop: log lacks '$line'"
+done
+! grep -qxF "dnd uri=file://$tmp/three.txt" "$tmp/run.log" || fail "rejected drop: URI was read"
+grep '^dnd ' "$tmp/run.log" | sed 's/^/smoke: run: /'
+
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
 status=0

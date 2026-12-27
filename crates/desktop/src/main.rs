@@ -1,3 +1,4 @@
+mod dnd;
 mod platform;
 
 use std::{error::Error, process::ExitCode};
@@ -23,8 +24,8 @@ use smithay_client_toolkit::{
             viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         },
     },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
+    registry::{ProvidesRegistryState, RegistryHandler, RegistryState},
+    seat::SeatState,
     shell::{
         WaylandSurface,
         wlr_layer::{
@@ -107,6 +108,12 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     // First commit without a buffer asks for the first configure.
     layer.commit();
 
+    let mut event_loop = EventLoop::<State>::try_new()?;
+    let dnd = match caps.data_device {
+        true => Some(dnd::Dnd::bind(&globals, &qh, event_loop.handle())?),
+        false => None,
+    };
+
     let mut state = State {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -114,12 +121,12 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         layer,
         viewport,
         buffer,
+        dnd,
         configured: false,
         probe,
         exit: false,
     };
 
-    let mut event_loop = EventLoop::<State>::try_new()?;
     WaylandSource::new(conn.clone(), event_queue)
         .insert(event_loop.handle())
         .map_err(|e| e.error)?;
@@ -153,6 +160,8 @@ struct State {
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     buffer: Option<WlBuffer>,
+    /// Drop target; `None` when the compositor lacks `wl_data_device_manager`.
+    dnd: Option<dnd::Dnd>,
     configured: bool,
     probe: bool,
     exit: bool,
@@ -258,7 +267,33 @@ impl ProvidesRegistryState for State {
         &mut self.registry_state
     }
 
-    registry_handlers![OutputState];
+    // Seats are bound only with the data device, so late seats go to `SeatState` only then.
+    fn runtime_add_global(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        name: u32,
+        interface: &str,
+        version: u32,
+    ) {
+        OutputState::new_global(self, conn, qh, name, interface, version);
+        if self.dnd.is_some() {
+            SeatState::new_global(self, conn, qh, name, interface, version);
+        }
+    }
+
+    fn runtime_remove_global(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        name: u32,
+        interface: &str,
+    ) {
+        OutputState::remove_global(self, conn, qh, name, interface);
+        if self.dnd.is_some() {
+            SeatState::remove_global(self, conn, qh, name, interface);
+        }
+    }
 }
 
 delegate_noop!(State: WpViewporter);

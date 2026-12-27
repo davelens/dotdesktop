@@ -1,0 +1,516 @@
+//! Smoke-test drag source: drags URIs from its own layer surface to an output position with a
+//! virtual pointer. Usage: `dnd_client [--mime <type>] <x> <y> <uri>...`.
+//! Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
+
+use std::{error::Error, io::Write, process::ExitCode, time::Instant};
+
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    data_device_manager::{
+        DataDeviceManagerState, WritePipe,
+        data_device::{DataDevice, DataDeviceHandler},
+        data_offer::{DataOfferHandler, DragOffer},
+        data_source::{DataSourceHandler, DragSource},
+    },
+    delegate_registry,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        client::{
+            Connection, Dispatch, QueueHandle, delegate_noop,
+            globals::registry_queue_init,
+            protocol::{
+                wl_buffer::WlBuffer,
+                wl_callback::{self, WlCallback},
+                wl_data_device::WlDataDevice,
+                wl_data_device_manager::DndAction,
+                wl_data_source::WlDataSource,
+                wl_output,
+                wl_pointer::{ButtonState, WlPointer},
+                wl_seat::WlSeat,
+                wl_surface::WlSurface,
+            },
+        },
+        protocols::wp::{
+            single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+            viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        },
+        protocols_wlr::virtual_pointer::v1::client::{
+            zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+            zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+};
+
+const BTN_LEFT: u32 = 0x110;
+const SIZE: u32 = 64;
+const GLOBALS: [&str; 7] = [
+    "wl_compositor",
+    "zwlr_layer_shell_v1",
+    "wl_seat",
+    "wl_data_device_manager",
+    "wp_single_pixel_buffer_manager_v1",
+    "wp_viewporter",
+    "zwlr_virtual_pointer_manager_v1",
+];
+
+fn main() -> Result<ExitCode, Box<dyn Error>> {
+    let Some((mimes, target, uris)) = parse_args(std::env::args().skip(1).collect()) else {
+        eprintln!("usage: dnd_client [--mime <type>] <x> <y> <uri>...");
+        return Ok(ExitCode::from(2));
+    };
+
+    let conn = Connection::connect_to_env()?;
+    let (globals, mut event_queue) = registry_queue_init::<Client>(&conn)?;
+    let qh = event_queue.handle();
+
+    let present = globals.contents().clone_list();
+    if let Some(missing) = GLOBALS
+        .iter()
+        .find(|name| !present.iter().any(|g| g.interface == **name))
+    {
+        eprintln!("client: missing {missing}");
+        return Ok(ExitCode::from(2));
+    }
+
+    let compositor = CompositorState::bind(&globals, &qh)?;
+    let layer_shell = LayerShell::bind(&globals, &qh)?;
+    let seat_state = SeatState::new(&globals, &qh);
+    let manager = DataDeviceManagerState::bind(&globals, &qh)?;
+    let pixels = globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?;
+    let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ())?;
+    let pointers = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=1, ())?;
+
+    let seat = seat_state.seats().next().ok_or("no wl_seat")?;
+    let vpointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
+    let device = manager.get_data_device(&qh, &seat);
+
+    let surface = compositor.create_surface(&qh);
+    let viewport = viewporter.get_viewport(&surface, &qh, ());
+    let layer =
+        layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("dnd_client"), None);
+    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+    layer.set_size(SIZE, SIZE);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.commit();
+
+    let mut client = Client {
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        seat_state,
+        manager,
+        device,
+        vpointer,
+        layer,
+        viewport,
+        buffer: pixels.create_u32_rgba_buffer(u32::MAX, u32::MAX, u32::MAX, u32::MAX, &qh, ()),
+        pointer: None,
+        source: None,
+        mimes,
+        uris,
+        target,
+        step: Step::Setup,
+        configured: false,
+        start: Instant::now(),
+        exit: None,
+    };
+
+    while client.exit.is_none() {
+        event_queue.blocking_dispatch(&mut client)?;
+    }
+    conn.flush()?;
+    Ok(ExitCode::from(client.exit.unwrap_or(2)))
+}
+
+type Args = (Vec<String>, (u32, u32), Vec<String>);
+
+fn parse_args(mut args: Vec<String>) -> Option<Args> {
+    let mimes = if args.first().map(String::as_str) == Some("--mime") {
+        let mime = args.get(1)?.clone();
+        args.drain(..2);
+        vec![mime]
+    } else {
+        vec!["text/uri-list".into(), "text/plain;charset=utf-8".into()]
+    };
+    let [x, y, uris @ ..] = args.as_slice() else {
+        return None;
+    };
+    if uris.is_empty() {
+        return None;
+    }
+    Some((mimes, (x.parse().ok()?, y.parse().ok()?), uris.to_vec()))
+}
+
+/// Each step waits for the event that it names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The first configure and the `wl_pointer`.
+    Setup,
+    /// `wl_pointer.enter` on the source surface.
+    Enter,
+    /// `wl_pointer.button` pressed.
+    Press,
+    /// The sync after `start_drag`.
+    DragSync,
+    /// `wl_data_source.target`: the drop target's `accept` after the motion to it.
+    Target,
+    /// The sync after that `target`, so that the target's `set_actions` is in.
+    TargetSync,
+    Released,
+}
+
+struct Client {
+    registry_state: RegistryState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    manager: DataDeviceManagerState,
+    device: DataDevice,
+    vpointer: ZwlrVirtualPointerV1,
+    layer: LayerSurface,
+    viewport: WpViewport,
+    buffer: WlBuffer,
+    pointer: Option<WlPointer>,
+    /// Kept until `dnd_finished` or `cancelled`: dropping it cancels the drag.
+    source: Option<DragSource>,
+    mimes: Vec<String>,
+    uris: Vec<String>,
+    target: (u32, u32),
+    step: Step,
+    configured: bool,
+    start: Instant,
+    exit: Option<u8>,
+}
+
+impl Client {
+    fn time(&self) -> u32 {
+        self.start.elapsed().as_millis() as u32
+    }
+
+    /// Logical size of the first output: the extent of `motion_absolute`.
+    fn extent(&self) -> Option<(u32, u32)> {
+        let output = self.output_state.outputs().next()?;
+        let (w, h) = self.output_state.info(&output)?.logical_size?;
+        Some((w as u32, h as u32))
+    }
+
+    /// Only called after `start` saw an extent.
+    fn move_to(&self, (x, y): (u32, u32)) {
+        let (w, h) = self.extent().expect("output size");
+        self.vpointer.motion_absolute(self.time(), x, y, w, h);
+        self.vpointer.frame();
+    }
+
+    fn button(&self, state: ButtonState) {
+        self.vpointer.button(self.time(), BTN_LEFT, state);
+        self.vpointer.frame();
+    }
+
+    fn start(&mut self) {
+        let ready = self.configured && self.pointer.is_some() && self.extent().is_some();
+        if self.step == Step::Setup && ready {
+            self.step = Step::Enter;
+            self.move_to((SIZE / 2, SIZE / 2));
+        }
+    }
+}
+
+impl LayerShellHandler for Client {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        eprintln!("client: layer surface closed");
+        self.exit = Some(2);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &LayerSurface,
+        _: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        if self.configured {
+            return;
+        }
+        self.viewport.set_destination(SIZE as i32, SIZE as i32);
+        let surface = self.layer.wl_surface();
+        surface.attach(Some(&self.buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.layer.commit();
+        self.configured = true;
+        self.start();
+    }
+}
+
+impl SeatHandler for Client {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = Some(
+                self.seat_state
+                    .get_pointer(qh, &seat)
+                    .expect("seat reported a pointer"),
+            );
+            self.start();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: WlSeat,
+        _: Capability,
+    ) {
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+}
+
+impl PointerHandler for Client {
+    fn pointer_frame(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            match event.kind {
+                PointerEventKind::Enter { .. }
+                    if self.step == Step::Enter && &event.surface == self.layer.wl_surface() =>
+                {
+                    self.step = Step::Press;
+                    self.button(ButtonState::Pressed);
+                }
+                PointerEventKind::Press { serial, .. } if self.step == Step::Press => {
+                    // The source's actions are set at creation: `set_actions` may be sent only once.
+                    let source = self.manager.create_drag_and_drop_source(
+                        qh,
+                        self.mimes.iter(),
+                        DndAction::Copy | DndAction::Move,
+                    );
+                    source.start_drag(&self.device, self.layer.wl_surface(), None, serial);
+                    self.source = Some(source);
+                    println!("client drag started");
+                    self.step = Step::DragSync;
+                    conn.display().sync(qh, ());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for Client {
+    fn event(
+        client: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wl_callback::Event::Done { .. } = event else {
+            return;
+        };
+        match client.step {
+            Step::DragSync => {
+                client.step = Step::Target;
+                client.move_to(client.target);
+            }
+            Step::TargetSync => {
+                client.step = Step::Released;
+                client.button(ButtonState::Released);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl DataSourceHandler for Client {
+    fn accept_mime(
+        &mut self,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+        // The target's answer to the enter: a sync after the motion alone races it.
+        if self.step == Step::Target {
+            self.step = Step::TargetSync;
+            conn.display().sync(qh, ());
+        }
+    }
+
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        mime: String,
+        mut fd: WritePipe,
+    ) {
+        let body: String = self.uris.iter().map(|uri| format!("{uri}\r\n")).collect();
+        if let Err(e) = fd.write_all(body.as_bytes()) {
+            eprintln!("client: send error {e}");
+        }
+        println!("client send mime={mime}");
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+        // Sway 1.12 (wlroots) also sends `cancelled` after `dnd_finished`, when the offer is destroyed.
+        if self.exit.is_some() {
+            return;
+        }
+        println!("client cancelled");
+        self.source = None;
+        self.exit = Some(1);
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+        println!("client finished");
+        self.source = None;
+        self.exit = Some(0);
+    }
+
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+}
+
+impl DataDeviceHandler for Client {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &WlSurface,
+    ) {
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataOfferHandler for Client {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
+impl CompositorHandler for Client {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for Client {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.start();
+    }
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.start();
+    }
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl ProvidesRegistryState for Client {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_noop!(Client: WpViewporter);
+delegate_noop!(Client: WpViewport);
+delegate_noop!(Client: WpSinglePixelBufferManagerV1);
+delegate_noop!(Client: ignore WlBuffer);
+delegate_noop!(Client: ZwlrVirtualPointerManagerV1);
+delegate_noop!(Client: ZwlrVirtualPointerV1);
+delegate_registry!(Client);
+smithay_client_toolkit::delegate_dispatch2!(Client);
