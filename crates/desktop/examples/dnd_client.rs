@@ -13,7 +13,7 @@
 //! moves to each further point, holds `hold_ms` and releases. Exit: 0 after the release, 2 on a
 //! setup error.
 //! Keys: `dnd_client --keys <step>...` types through a virtual keyboard with a fixed `us` keymap.
-//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `ctrl+a`,
+//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `ctrl+<a-z>`,
 //! `ctrl+click:<x>:<y>`, `click:<x>:<y>` and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
 //! 0 after the steps, 2 on a setup error.
 
@@ -87,7 +87,6 @@ const KEY_ESC: u32 = 1;
 const KEY_BACKSPACE: u32 = 14;
 const KEY_ENTER: u32 = 28;
 const KEY_LEFTCTRL: u32 = 29;
-const KEY_A: u32 = 30;
 const KEY_F2: u32 = 60;
 const KEY_HOME: u32 = 102;
 const KEY_UP: u32 = 103;
@@ -120,7 +119,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
         eprintln!(
-            "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|ctrl+a|"
+            "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|ctrl+<a-z>|"
         );
         eprintln!(
             "                          ctrl+click:<x>:<y>|click:<x>:<y>|type:<[a-z0-9.]+>>..."
@@ -232,7 +231,8 @@ enum KeyStep {
     Key(u32),
     /// A press and release of each evdev key code, in order.
     Type(Vec<u32>),
-    CtrlA,
+    /// A press and release of this evdev key code with Control held.
+    Ctrl(u32),
     /// A left click at this output position with Control held.
     CtrlClick(u32, u32),
     /// A left click at this output position.
@@ -265,8 +265,11 @@ fn key_step(arg: &str) -> Option<KeyStep> {
         "f2" => KEY_F2,
         "home" => KEY_HOME,
         "backspace" => KEY_BACKSPACE,
-        "ctrl+a" => return Some(KeyStep::CtrlA),
         _ => {
+            let mut letter = arg.strip_prefix("ctrl+").unwrap_or_default().chars();
+            if let (Some(c @ 'a'..='z'), None) = (letter.next(), letter.next()) {
+                return Some(KeyStep::Ctrl(char_code(c)?));
+            }
             if let Some(text) = arg.strip_prefix("type:") {
                 let codes = text.chars().map(char_code).collect::<Option<Vec<_>>>()?;
                 return (!codes.is_empty()).then_some(KeyStep::Type(codes));
@@ -616,11 +619,11 @@ impl Client {
                 self.move_to((x, y));
                 self.click();
             }
-            KeyStep::CtrlA => {
+            KeyStep::Ctrl(code) => {
                 key(KEY_LEFTCTRL, 1);
                 keyboard.modifiers(ctrl, 0, 0, 0);
-                key(KEY_A, 1);
-                key(KEY_A, 0);
+                key(code, 1);
+                key(code, 0);
                 key(KEY_LEFTCTRL, 0);
                 keyboard.modifiers(0, 0, 0, 0);
             }

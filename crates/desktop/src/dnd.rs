@@ -10,7 +10,9 @@
 //! first updates the selection (`State::press_select`); a left drag on the empty desktop is the
 //! rubber band (`select::Band`); a left press with Ctrl on an icon toggles it, with no drag or
 //! double-click. The seat's keyboards (`keys.rs`) live here with the pointers. An own drag dropped
-//! on the desktop moves the dragged icons (`drop.rs`).
+//! on the desktop moves the dragged icons (`drop.rs`). The data device also carries the clipboard
+//! source: Ctrl+C and Ctrl+X set the selection to the selected icons' URIs
+//! (`Registry::clipboard`); the desktop deletes nothing after a cut, the paster moves the files.
 
 mod machine;
 
@@ -19,13 +21,13 @@ use std::io::{ErrorKind, Read, Write};
 use rustix::fs::{OFlags, fcntl_setfl};
 
 use calloop::{LoopHandle, PostAction};
-use fileops::{Registry, Transfer};
+use fileops::{Intent, Registry, Transfer};
 use smithay_client_toolkit::{
     data_device_manager::{
         DataDeviceManagerState, WritePipe,
         data_device::{DataDevice, DataDeviceData, DataDeviceHandler},
         data_offer::{DataOfferHandler, DragOffer},
-        data_source::{DataSourceHandler, DragSource},
+        data_source::{CopyPasteSource, DataSourceHandler, DragSource},
     },
     reexports::client::{
         Connection, Proxy, QueueHandle,
@@ -65,6 +67,9 @@ pub struct Dnd {
     band: Option<Band>,
     /// Pointer, icon surface and time of the last left press on an icon, for double-clicks.
     last_press: Option<((WlPointer, WlSurface), u32)>,
+    /// The desktop's current selection source and its data; dropping the source destroys it.
+    clipboard: Option<(CopyPasteSource, Transfer)>,
+    clipboard_formats: Registry,
     loop_handle: LoopHandle<'static, State>,
 }
 
@@ -91,6 +96,8 @@ impl Dnd {
             press: None,
             band: None,
             last_press: None,
+            clipboard: None,
+            clipboard_formats: Registry::clipboard(),
             loop_handle,
         })
     }
@@ -681,7 +688,39 @@ impl Dnd {
         for uri in &uris {
             println!("dnd source uri={uri}");
         }
-        self.source = Some((source, Transfer { uris }, surface));
+        let transfer = Transfer { uris, intent: None };
+        self.source = Some((source, transfer, surface));
+    }
+
+    /// Sets the selection of the keyboard's seat; `serial` is the key press serial (wlroots rejects
+    /// a serial it never gave the client).
+    fn set_clipboard(
+        &mut self,
+        qh: &QueueHandle<State>,
+        keyboard: &WlKeyboard,
+        serial: u32,
+        transfer: Transfer,
+    ) {
+        let seat = keyboard
+            .data::<KeyboardData<State, ()>>()
+            .map(KeyboardData::seat);
+        let Some(device) = self.devices.iter().find(|d| Some(d.data().seat()) == seat) else {
+            eprintln!("clipboard error no data device");
+            return;
+        };
+        let source = self
+            .manager
+            .create_copy_paste_source(qh, self.clipboard_formats.mimes());
+        source.set_selection(device, serial);
+        let intent = match transfer.intent {
+            Some(Intent::Cut) => "cut",
+            _ => "copy",
+        };
+        println!("clipboard set intent={intent} uris={}", transfer.uris.len());
+        for uri in &transfer.uris {
+            println!("clipboard uri={uri}");
+        }
+        self.clipboard = Some((source, transfer));
     }
 
     /// Ends the outgoing drag: destroys its source and drag icon surface.
@@ -689,6 +728,32 @@ impl Dnd {
         if let Some((_, _, Some(surface))) = self.source.take() {
             surface.destroy();
         }
+    }
+}
+
+impl State {
+    /// Ctrl+C or Ctrl+X: the selected icons' URIs, in icon order, become the selection. With
+    /// nothing selected the current clipboard stays.
+    pub fn clipboard_set(
+        &mut self,
+        intent: Intent,
+        keyboard: &WlKeyboard,
+        serial: u32,
+        qh: &QueueHandle<State>,
+    ) {
+        let uris: Vec<String> = (self.icons.iter())
+            .filter(|icon| icon.selected())
+            .map(|icon| icon.uri.clone())
+            .collect();
+        if uris.is_empty() {
+            println!("clipboard skip selected=0");
+            return;
+        }
+        let transfer = Transfer {
+            uris,
+            intent: Some(intent),
+        };
+        self.dnd().set_clipboard(qh, keyboard, serial, transfer);
     }
 }
 
@@ -721,22 +786,26 @@ impl DataSourceHandler for State {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataSource,
+        source: &WlDataSource,
         mime: String,
         fd: WritePipe,
     ) {
         let dnd = self.dnd();
-        let Some((_, transfer, _)) = &dnd.source else {
-            return;
+        let clipboard = dnd.clipboard.as_ref().filter(|(s, _)| s.inner() == source);
+        let drag = dnd.source.as_ref().filter(|(s, _, _)| s.inner() == source);
+        let (prefix, registry, transfer) = match (clipboard, drag) {
+            (Some((_, transfer)), _) => ("clipboard", &dnd.clipboard_formats, transfer),
+            (None, Some((_, transfer, _))) => ("dnd source", dnd.core.registry(), transfer),
+            (None, None) => return,
         };
-        println!("dnd source send mime={mime}");
+        println!("{prefix} send mime={mime}");
         // An unknown MIME writes nothing and closes the pipe.
-        let Some(format) = dnd.core.registry().get(&mime) else {
+        let Some(format) = registry.get(&mime) else {
             return;
         };
         let bytes = format.encode(transfer);
         if let Err(e) = fcntl_setfl(&fd, OFlags::NONBLOCK) {
-            eprintln!("dnd source error {e}");
+            eprintln!("{prefix} error {e}");
             return;
         }
         // The closure owns `bytes`: the write may outlive the source.
@@ -746,18 +815,28 @@ impl DataSourceHandler for State {
                 Ok(true) => PostAction::Remove,
                 Ok(false) => PostAction::Continue,
                 Err(e) => {
-                    eprintln!("dnd source error {e}");
+                    eprintln!("{prefix} error {e}");
                     PostAction::Remove
                 }
             }
         });
         if let Err(e) = inserted {
-            eprintln!("dnd source error {}", e.error);
+            eprintln!("{prefix} error {}", e.error);
         }
     }
 
     fn cancelled(&mut self, _: &Connection, qh: &QueueHandle<Self>, source: &WlDataSource) {
         let dnd = self.dnd();
+        // A cancel of an older clipboard source prints nothing: the desktop replaced it itself.
+        if dnd
+            .clipboard
+            .as_ref()
+            .is_some_and(|(s, _)| s.inner() == source)
+        {
+            println!("clipboard cancelled");
+            dnd.clipboard = None;
+            return;
+        }
         // Sway 1.12 also sends `cancelled` after `dnd_finished`, when the source is already gone.
         if dnd
             .source

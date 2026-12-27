@@ -1,6 +1,7 @@
 //! Keyboard: the layer surface takes keyboard focus on demand (a click on it). Arrow keys move
-//! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all, F2 starts a
-//! label edit (`rename.rs`); while it is open, every key goes to the edit only. No key
+//! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all, Ctrl+C and
+//! Ctrl+X copy or cut the selected icons to the clipboard (`dnd.rs`), F2 starts a label edit
+//! (`rename.rs`); while it is open, every key goes to the edit only. No key
 //! repeat: SCTK repeats only with `get_keyboard_with_repeat` or a `wl_keyboard` version 10
 //! compositor.
 
@@ -11,6 +12,8 @@ use smithay_client_toolkit::{
     },
     seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
 };
+
+use fileops::Intent;
 
 use crate::{
     State,
@@ -28,6 +31,8 @@ pub enum KeyAction {
     Clear,
     SelectAll,
     Rename,
+    Copy,
+    Cut,
 }
 
 /// Keysyms, not keycodes: Ctrl+A follows the layout (on AZERTY the `a` key is evdev `KEY_Q`).
@@ -40,13 +45,21 @@ pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
         Keysym::Return | Keysym::KP_Enter => Some(KeyAction::Open),
         Keysym::Escape => Some(KeyAction::Clear),
         Keysym::a | Keysym::A if ctrl => Some(KeyAction::SelectAll),
+        Keysym::c | Keysym::C if ctrl => Some(KeyAction::Copy),
+        Keysym::x | Keysym::X if ctrl => Some(KeyAction::Cut),
         Keysym::F2 => Some(KeyAction::Rename),
         _ => None,
     }
 }
 
 impl State {
-    fn key(&mut self, action: KeyAction, qh: &QueueHandle<State>) {
+    fn key(
+        &mut self,
+        action: KeyAction,
+        keyboard: &WlKeyboard,
+        serial: u32,
+        qh: &QueueHandle<State>,
+    ) {
         let selected = self.selection();
         let dir = match action {
             KeyAction::Up => Dir::Up,
@@ -69,6 +82,8 @@ impl State {
                 return self.apply_changes(band_changes(&selected, &all), qh);
             }
             KeyAction::Rename => return self.rename_start(qh),
+            KeyAction::Copy => return self.clipboard_set(Intent::Copy, keyboard, serial, qh),
+            KeyAction::Cut => return self.clipboard_set(Intent::Cut, keyboard, serial, qh),
         };
         let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
         if let Some(t) = arrow_target(&selected, self.cursor_index(), &positions, dir) {
@@ -108,8 +123,8 @@ impl KeyboardHandler for State {
         &mut self,
         _: &Connection,
         qh: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        _: u32,
+        keyboard: &WlKeyboard,
+        serial: u32,
         event: KeyEvent,
     ) {
         if self.edit.is_some() {
@@ -130,9 +145,11 @@ impl KeyboardHandler for State {
             KeyAction::Clear => "clear",
             KeyAction::SelectAll => "select-all",
             KeyAction::Rename => "rename",
+            KeyAction::Copy => "copy",
+            KeyAction::Cut => "cut",
         };
         println!("key action={name}");
-        self.key(action, qh);
+        self.key(action, keyboard, serial, qh);
     }
 
     fn repeat_key(
@@ -182,5 +199,11 @@ mod tests {
         assert_eq!(key_action(Keysym::A, true), Some(KeyAction::SelectAll));
         assert_eq!(key_action(Keysym::a, false), None);
         assert_eq!(key_action(Keysym::F2, false), Some(KeyAction::Rename));
+        assert_eq!(key_action(Keysym::c, true), Some(KeyAction::Copy));
+        assert_eq!(key_action(Keysym::C, true), Some(KeyAction::Copy));
+        assert_eq!(key_action(Keysym::x, true), Some(KeyAction::Cut));
+        assert_eq!(key_action(Keysym::X, true), Some(KeyAction::Cut));
+        assert_eq!(key_action(Keysym::c, false), None);
+        assert_eq!(key_action(Keysym::x, false), None);
     }
 }

@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M4 — file operations (cut into slices first)
+Next: M4b — paste from the clipboard
 
 ## Ask
 
@@ -151,7 +151,14 @@ Follow-ups (from the [M3e Outcome](desktop-m3e-goal.md#outcome)):
 
 ### M4 — File operations (open)
 
-Clipboard copy, cut and paste with the GNOME clipboard format, trash, context menu as `xdg_popup`. Accept: `bin/check` exit 0. Slices: to be cut.
+Clipboard copy, cut and paste with the GNOME clipboard format, trash, context menu as `xdg_popup`. Accept: `bin/check` exit 0. Slices: M4a, M4b, M4c, M4d (cut in the [M4a brief](desktop-m4a-goal.md#slicing), approved by delegation (user AFK)).
+
+Follow-ups (from the [M4a Outcome](desktop-m4a-goal.md#outcome)):
+
+- The clipboard offers no `text/plain` (paths as text for editors).
+- A cut shows nothing on the icons (no dimmed look).
+- No primary selection.
+- The clipboard ends with the desktop: no clipboard manager keeps it.
 
 ### M5 — Outputs (open)
 
@@ -185,6 +192,10 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M3c | Drop on a folder icon: highlight under the pointer during the drag (`Motion`), copy or move into that folder | M3b | [brief](desktop-m3c-goal.md) | done |
 | M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | [brief](desktop-m3d-goal.md) | done |
 | M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | [brief](desktop-m3e-goal.md) | done |
+| M4a | Clipboard copy and cut: Ctrl+C and Ctrl+X set the selection to the selected URIs as `x-special/gnome-copied-files` and `text/uri-list`; data-control test client | M3e | [brief](desktop-m4a-goal.md) | done |
+| M4b | Paste: Ctrl+V copies, or for `cut` moves, the clipboard's `file://` entries into the desktop folder without overwrite; a cut paste clears the selection | M4a | — | open |
+| M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | — | open |
+| M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | — | open |
 
 ## Done when
 

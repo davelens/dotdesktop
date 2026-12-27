@@ -1140,6 +1140,86 @@ expect_positions "0 0 $first" "0 1 Folder" "0 3 $fourth" "0 4 $long_name" "0 5 o
 pixels 680 470 000000 64 276 000000
 echo "smoke: move into folder ok"
 
+# Clipboard: one.txt in (0, 5), three.txt in (4, 1), (1200, 700) is empty desktop. The clip
+# client reads and sets the selection of this Sway only, through wlr data-control.
+clip=target/debug/examples/clip_client
+one_uri=file://$tmp/desktop/one.txt
+three_uri=file://$tmp/desktop/three.txt
+# clip_get <n> <mime>...: the clip client's --get in the foreground; 'clip_out' holds its output.
+clip_get() {
+  local n=$1 status=0
+  shift
+  timeout 10 "$clip" --get "$@" >"$tmp/client-clip$n.log" 2>&1 || status=$?
+  [[ $status -eq 0 ]] || fail "clipboard step $n: client exit $status"
+  clip_out=$(cat "$tmp/client-clip$n.log")
+  sed 's/^/smoke: run: /' <<<"$clip_out"
+}
+# in_order <n> <line>...: the run log after line <n> has the given lines in this order.
+in_order() {
+  local n=$1
+  shift
+  tail -n +$((n + 1)) "$tmp/run.log" | WANT=$(printf '%s\n' "$@") awk '
+    BEGIN { k = split(ENVIRON["WANT"], w, "\n"); i = 1 }
+    i <= k && $0 == w[i] { i++ }
+    END { exit i <= k }' || fail "run log lacks in order after line $n: $*"
+}
+# clip_lines <n>: the clipboard lines after line <n>.
+clip_lines() {
+  tail -n +$(($1 + 1)) "$tmp/run.log" | sed -n 's/^.*clipboard.*$/smoke: run: &/p'
+}
+
+keys 5 1 click:1200:700 ctrl+c
+after "$mark" '^clipboard skip selected=0$' || fail "clipboard skip: no skip line"
+logged "$mark" "key action=copy"
+! tail -n +$((mark + 1)) "$tmp/run.log" | grep -q '^clipboard set' || fail "clipboard skip: a 'clipboard set' line"
+clip_lines "$mark"
+clip_get 1
+[[ $clip_out == "client clip none" ]] || fail "clipboard skip: clip client: $clip_out"
+echo "smoke: clipboard skip ok"
+
+keys 6 5 click:64:606 ctrl+click:448:166 ctrl+c
+after "$mark" "^clipboard uri=$three_uri\$" || fail "clipboard copy: no 'clipboard uri' lines"
+in_order "$mark" "select uri=$one_uri" "selected=1" "select uri=$three_uri" "selected=2" \
+  "key action=copy" "clipboard set intent=copy uris=2" "clipboard uri=$one_uri" "clipboard uri=$three_uri"
+clip_get 2 x-special/gnome-copied-files text/uri-list
+# Backslash pairs literal: the clip client writes CR as \r and LF as \n.
+want=(
+  "client clip mimes=x-special/gnome-copied-files,text/uri-list"
+  "client clip mime=x-special/gnome-copied-files data=copy\\n$one_uri\\n$three_uri"
+  "client clip mime=text/uri-list data=$one_uri\\r\\n$three_uri\\r\\n"
+)
+[[ $clip_out == "$(printf '%s\n' "${want[@]}")" ]] || fail "clipboard copy: clip client: $clip_out"
+logged "$mark" "clipboard send mime=x-special/gnome-copied-files" "clipboard send mime=text/uri-list"
+clip_lines "$mark"
+echo "smoke: clipboard copy ok"
+
+keys 7 1 ctrl+x
+after "$mark" "^clipboard uri=$three_uri\$" || fail "clipboard cut: no 'clipboard uri' lines"
+in_order "$mark" "key action=cut" "clipboard set intent=cut uris=2" "clipboard uri=$one_uri" \
+  "clipboard uri=$three_uri"
+quiet_after "$mark" '^clipboard cancelled$'
+clip_get 3 x-special/gnome-copied-files
+want=(
+  "client clip mimes=x-special/gnome-copied-files,text/uri-list"
+  "client clip mime=x-special/gnome-copied-files data=cut\\n$one_uri\\n$three_uri"
+)
+[[ $clip_out == "$(printf '%s\n' "${want[@]}")" ]] || fail "clipboard cut: clip client: $clip_out"
+[[ -e $tmp/desktop/one.txt && -e $tmp/desktop/three.txt ]] || fail "clipboard cut: files gone"
+clip_lines "$mark"
+echo "smoke: clipboard cut ok"
+
+mark=$(wc -l <"$tmp/run.log")
+status=0
+timeout 10 "$clip" --set text/plain hello 300 >"$tmp/client-clipset.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "clipboard cancel: clip client exit $status"
+grep -qxF "client clip set mime=text/plain" "$tmp/client-clipset.log" || fail "clipboard cancel: no 'client clip set'"
+sed 's/^/smoke: run: /' "$tmp/client-clipset.log"
+after "$mark" '^clipboard cancelled$' || fail "clipboard cancel: no 'clipboard cancelled'"
+clip_lines "$mark"
+clip_get 4
+[[ $clip_out == "client clip none" ]] || fail "clipboard cancel: clip client: $clip_out"
+echo "smoke: clipboard cancel ok"
+
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
 status=0

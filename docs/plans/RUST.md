@@ -81,9 +81,10 @@ pub enum DndEvent {
 }
 
 // crates/fileops/src/transfer.rs
+pub enum Intent { Copy, Cut }
 pub struct Transfer {
     pub uris: Vec<String>,               // raw URIs, no percent-decoding
-    // pub intent: Option<Intent>,       // from M4: copy or cut, when the format carries it
+    pub intent: Option<Intent>,          // copy or cut; None when the format carries no intent
 }
 ```
 
@@ -107,14 +108,15 @@ pub trait TransferFormat {
 }
 ```
 
-- A registry (`fileops::Registry`) holds the formats in priority order (`Registry::default()`: `[UriList]`). For an incoming offer, the core uses the first format that the offer contains. For an outgoing drag, the core offers all formats in the registry.
-- The same formats also serve the clipboard (copy, cut, paste).
+- A registry (`fileops::Registry`) holds the formats in priority order (`Registry::default()`: `[UriList]`, for drag and drop). For an incoming offer, the core uses the first format that the offer contains. For an outgoing drag, the core offers all formats in the registry.
+- The same formats also serve the clipboard (copy, cut, paste): `Registry::clipboard()` is `[GnomeCopiedFiles, UriList]`. Ctrl+C and Ctrl+X set the Wayland selection (`wl_data_device.set_selection` with the key press serial) to the selected icons' URIs in both formats, with `copy` or `cut` (M4a). The desktop deletes nothing after a cut: the paster moves the files.
+- `GnomeCopiedFiles` writes what Nautilus 51.2's `nautilus_clipboard_to_string` writes (`copy` or `cut`, then `\n` and one URI per line, no final line end) and reads leniently (one trailing CR per line and empty lines skipped).
 - A "file manager adapter" is a named group of formats in the registry. It is not selected by application.
 
 | Format | MIME type | Used by | When |
 |---|---|---|---|
 | URI list | `text/uri-list` | All file managers | Milestone 0 |
-| GNOME clipboard | `x-special/gnome-copied-files` | Nautilus, Nemo, Caja (clipboard, cut and copy) | Milestone 4 |
+| GNOME clipboard | `x-special/gnome-copied-files` | Nautilus, Nemo, Caja (clipboard, cut and copy) | M4a (copy, cut), M4b (paste) |
 | KDE cut marker | `application/x-kde-cutselection` | Dolphin (clipboard, cut) | When needed |
 | Portal file transfer | `application/vnd.portal.filetransfer` | Flatpak apps; needs `org.freedesktop.portal.FileTransfer` | When needed |
 
@@ -240,7 +242,7 @@ crates/
     drop.rs         desktop handler: drops copy or move into the folder icon under the drop or the desktop folder; drop target highlight
     ...             surfaces, drawing, input, handlers
   fileops/          shared with the future file manager
-    transfer.rs     Transfer, TransferFormat trait, Registry, UriList (a transfer/ folder from M4)
+    transfer.rs     Transfer, Intent, TransferFormat trait, Registry, UriList, GnomeCopiedFiles
     copy.rs         copy_into, move_into: copy and move into a folder, never over an existing name
     uri.rs          file_uri, file_path: file:// URIs, both directions
     ...             copy, move, trash, rename, MIME lookup, app launch, icon lookup

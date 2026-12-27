@@ -220,7 +220,8 @@ mod tests {
             c.received(dropped, b"file:///a\r\nfile:///b\r\n"),
             Some(DndEvent::Drop {
                 transfer: Transfer {
-                    uris: vec!["file:///a".into(), "file:///b".into()]
+                    uris: vec!["file:///a".into(), "file:///b".into()],
+                    intent: None,
                 },
                 action: DndAction::Copy,
                 pos: (640, 360),
@@ -240,6 +241,7 @@ mod tests {
             Some(DndEvent::Drop {
                 transfer: Transfer {
                     uris: vec!["file:///a".into()],
+                    intent: None,
                 },
                 action: DndAction::Move,
                 pos: (5, 6),
