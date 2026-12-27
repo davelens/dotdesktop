@@ -1,0 +1,267 @@
+# Plan: dotdesktop in Rust
+
+Status: chosen implementation path. [BLOOD.md](BLOOD.md) stays as an alternative.
+
+## Goal
+
+A desktop icon layer for Wayland:
+
+- Shows the files in `XDG_DESKTOP_DIR` as icons.
+- Supports drag and drop with file managers in both directions. Nautilus is the first target.
+- Uses as little memory as possible and stays functional.
+- Runs on Arch Linux and Void Linux (glibc and musl).
+- Runs on more than one compositor and finds out by itself what the compositor supports.
+- Is ready for a custom file manager later, with no changes to the desktop.
+
+## Language: Rust
+
+| Need | Crate |
+|---|---|
+| Wayland, layer-shell, seat, data device | `wayland-client`, `smithay-client-toolkit` (SCTK) |
+| D-Bus (pure Rust, no libdbus) | `zbus` |
+| 2D drawing | `tiny-skia` |
+| SVG icons | `resvg` |
+| PNG and other images | `image` (only the needed format features) |
+| Text layout | `cosmic-text` or `parley` |
+| Folder watching | `notify` (inotify) |
+
+Rust builds for glibc and musl. Verify each crate before you add it (see `project-conventions`).
+
+## Toolkit
+
+| Option | Idle RAM (estimate, measure it) | Cost |
+|---|---|---|
+| SCTK + tiny-skia, custom widgets, software drawing | ~10–20 MB | Most work: rename text field and selection are custom |
+| iced + `iced_layershell` (wgpu) | ~40–100 MB | Faster development |
+| GTK4 + `gtk4-layer-shell` | ~50–90 MB | Easiest drag and drop, heavy |
+
+**Decision:** SCTK + tiny-skia. A desktop redraws rarely, so CPU drawing is sufficient. It also prevents the GPU driver context cost (tens of MB).
+
+## Drag and drop design
+
+### What Wayland gives us
+
+- All drag and drop goes through `wl_data_device`. This part is the same for each file manager and each compositor.
+- A drag offer has a list of MIME types and a set of actions (`copy`, `move`, `ask`). **Wayland does not tell the receiver which application started the drag.** Thus the desktop cannot select an adapter by application. It selects one by the MIME types that the offer contains.
+- Files are almost always sent as `text/uri-list`. Nautilus (GTK4), Dolphin, Thunar and Nemo all send and accept it.
+- In GTK4, the drop target does the copy or move. Thus for a drop from Nautilus, the desktop does the file operation. For a drop on Nautilus, Nautilus does it.
+- **Not verified:** the exact MIME list and actions that Nautilus 51 offers. Milestone 0 verifies this.
+
+### Layers
+
+```
+Wayland (wl_data_device)            # SCTK, no file-manager knowledge
+   │  raw offers: MIME list, actions, bytes from a pipe
+   ▼
+dnd core                            # state machine: enter, motion, leave, drop, source events
+   │  uses the format registry to decode and encode
+   ▼
+DndEvent stream                     # the hooks
+   │
+   ├── desktop handlers             # drop on empty area, on folder, on .desktop launcher
+   └── future consumers             # for example, a custom file manager
+```
+
+### Hooks: `DndEvent`
+
+The dnd core emits typed events. Handlers subscribe to them. The core does no file operations itself.
+
+```rust
+pub enum DndEvent {
+    // Incoming drag (another app is the source)
+    Enter { formats: Vec<FormatId>, actions: Actions, pos: Point },
+    Motion { pos: Point },
+    Leave,
+    Drop { transfer: Transfer, action: Action, pos: Point },
+    // Outgoing drag (the desktop is the source)
+    SourceDropped { action: Action },
+    SourceFinished { action: Action },   // move finished: refresh, do not delete
+    SourceCancelled,
+}
+
+pub struct Transfer {
+    pub uris: Vec<Url>,
+    pub intent: Option<Intent>,          // copy or cut, when the format carries it
+}
+```
+
+The desktop handler decides what to do: copy or move into the desktop folder, into a folder icon, or start a `.desktop` launcher with the files.
+
+### Adapters: transfer formats
+
+An adapter is a transfer format: one MIME type and the code to decode and encode it.
+
+```rust
+pub trait TransferFormat {
+    fn mime(&self) -> &'static str;
+    fn decode(&self, bytes: &[u8]) -> Option<Transfer>;
+    fn encode(&self, transfer: &Transfer) -> Vec<u8>;
+}
+```
+
+- A registry holds the formats in priority order. For an incoming offer, the core uses the first format that the offer contains. For an outgoing drag, the core offers all formats in the registry.
+- The same formats also serve the clipboard (copy, cut, paste).
+- A "file manager adapter" is a named group of formats in the registry. It is not selected by application.
+
+| Format | MIME type | Used by | When |
+|---|---|---|---|
+| URI list | `text/uri-list` | All file managers | Milestone 0 |
+| GNOME clipboard | `x-special/gnome-copied-files` | Nautilus, Nemo, Caja (clipboard, cut and copy) | Milestone 4 |
+| KDE cut marker | `application/x-kde-cutselection` | Dolphin (clipboard, cut) | When needed |
+| Portal file transfer | `application/vnd.portal.filetransfer` | Flatpak apps; needs `org.freedesktop.portal.FileTransfer` | When needed |
+
+The Nautilus adapter is the URI list format plus the GNOME clipboard format.
+
+## Compositor support
+
+### Detection
+
+At start, the desktop detects two things by itself. No configuration is necessary.
+
+1. **Capabilities**, from the `wl_registry` globals. This is the main source. The desktop uses the protocols that it finds, not the compositor name.
+2. **Compositor identity**, from the environment. It is only used for quirks.
+
+Required globals:
+
+| Global | If missing |
+|---|---|
+| `zwlr_layer_shell_v1` | Stop with a clear error message (for example, on GNOME) |
+| `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat` | Stop with a clear error message |
+| `wl_data_device_manager` | Continue without drag and drop and clipboard, and log a warning |
+
+Optional globals, with fallbacks:
+
+| Global | Use | Fallback |
+|---|---|---|
+| `wp_single_pixel_buffer_manager_v1` | 1×1 transparent background buffer | 1×1 `wl_shm` buffer (same memory) |
+| `wp_viewporter` | Scale the 1×1 buffer to the output size | Full-size transparent buffer. High memory: log a warning |
+| `wp_fractional_scale_manager_v1` | Sharp icons on fractional scales | Integer scale from `wl_output` |
+| `wp_cursor_shape_manager_v1` | Cursor shapes without a cursor theme | Load the cursor theme with `wayland-cursor` |
+| `zwp_text_input_manager_v3` | IME during rename | Plain keyboard input |
+
+Compositor identity (first match):
+
+| Check | Compositor |
+|---|---|
+| `SWAYSOCK` is set | Sway |
+| `HYPRLAND_INSTANCE_SIGNATURE` is set | Hyprland |
+| `NIRI_SOCKET` is set | niri |
+| `XDG_CURRENT_DESKTOP` contains `sway`, `Hyprland`, `niri`, `KDE`, `COSMIC`, `labwc`, `river` or `Wayfire` (split on `:`, case-insensitive) | That compositor |
+| None of the above | Unknown (use defaults) |
+
+### Quirks
+
+```rust
+pub struct Capabilities { /* one field per optional global */ }
+pub enum Compositor { Sway, Hyprland, Niri, Kwin, Cosmic, Labwc, River, Wayfire, Unknown }
+pub struct Quirks { /* starts empty */ }
+
+impl Quirks {
+    pub fn for_compositor(c: Compositor) -> Self { /* defaults, plus overrides */ }
+}
+```
+
+- `Quirks` starts with no fields. Add a field only when a real difference appears in a test, with a comment that names the compositor and the version.
+- Do not use compositor IPC (Sway IPC, Hyprland IPC) unless a feature needs it. No feature needs it now.
+- To add a compositor: add it to `Compositor` and to the detection table, test the milestone 0 checklist on it, and add quirks if necessary.
+
+### Development compositors
+
+| Compositor | Priority | Notes |
+|---|---|---|
+| Sway | Primary | Development session now |
+| Hyprland | Second | Popular. Has layer-shell |
+| niri | Second | Has layer-shell |
+| KWin (Plasma) | Later | Has layer-shell. `plasmashell` draws its own desktop icons, so only useful without the Plasma desktop |
+| labwc, river, Wayfire | Later | wlroots-based like Sway. Expected to need few or no quirks |
+| COSMIC | Later | Has layer-shell. `cosmic-files` can draw its own desktop icons |
+| GNOME (Mutter) | Not supported | No layer-shell |
+
+Sway, Hyprland and niri can run nested in a window, so you can test them from the Sway session.
+
+## Memory design
+
+The largest cost is screen buffers. One 3840×2160 ARGB buffer is 33 MB. Double buffering makes it 66 MB. Prevent this:
+
+1. The layer surface (layer `bottom`, anchored on all edges) uses a 1×1 transparent buffer from `wp_single_pixel_buffer_v1`. `wp_viewporter` scales it to the output size.
+2. The input region covers the full surface, so clicks on the empty desktop work.
+3. Each icon is a `wl_subsurface` with its own small buffer. A 96×110 px icon is approximately 42 KB.
+4. The selection rectangle during a rubber-band drag is one more subsurface. Destroy it after the drag.
+5. The wallpaper stays in `swaybg` (or the wallpaper tool of the compositor). The compositor composites the layers.
+
+Result: memory grows with the number of icons, not with the screen size.
+
+More rules:
+
+- Keep one rasterized icon per MIME type and size. Share it between files.
+- Load thumbnails from the shared cache. Do not keep the full source image.
+- Release buffers for icons that the user does not see (for example, on a disabled output).
+
+## Freedesktop standards
+
+Use only standards. Do not use file-manager-specific APIs. A future file manager then implements the same interfaces.
+
+| Function | Standard |
+|---|---|
+| Drag and drop, clipboard | Transfer formats (see "Adapters: transfer formats") |
+| Open or reveal a folder | `org.freedesktop.FileManager1` D-Bus: `ShowFolders`, `ShowItems`, `ShowItemProperties` |
+| Open a file | `mimeapps.list` + `.desktop` entries |
+| Trash | FreeDesktop Trash spec |
+| Thumbnails | Thumbnail Managing spec (`~/.cache/thumbnails`), shared with Nautilus |
+| Icons | Icon Theme spec + shared-mime-info |
+| Desktop folder | `XDG_DESKTOP_DIR` from `~/.config/user-dirs.dirs` |
+| Folder changes | inotify |
+
+Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `~/.local/state/dotdesktop/positions`, keyed by file name.
+
+## Workspace layout
+
+Start with two crates. Split more only when the file manager work starts.
+
+```
+crates/
+  desktop/          layer-shell app
+    platform/       registry scan, Capabilities, Compositor detection, Quirks
+    dnd/            dnd core state machine, DndEvent
+    ...             surfaces, drawing, input, handlers
+  fileops/          shared with the future file manager
+    transfer/       TransferFormat trait, format registry, formats
+    ...             copy, move, trash, rename, MIME lookup, app launch, icon lookup
+```
+
+The transfer formats are in `fileops` because the future file manager needs the same formats for its own drag and drop and clipboard.
+
+## Void Linux
+
+- Do not use systemd or logind crates. Void uses runit.
+- Start the desktop from the compositor config (for example, `exec` in the Sway config).
+- `zbus` works with the Void dbus package.
+- Build and test glibc and musl targets.
+
+## Testing
+
+- `fileops` and the transfer formats: unit tests with temporary directories. Include `text/uri-list` edge cases: CRLF line ends, `#` comment lines, percent-encoding, `file://host/` URIs.
+- dnd core: unit tests that feed raw offer sequences into the state machine and check the `DndEvent` output. No compositor necessary.
+- Detection: unit tests for the environment table, and for `Capabilities` from a fake list of globals.
+- Integration: headless Sway (`WLR_BACKENDS=headless`) runs the desktop. A small test client drives the pointer with `zwlr_virtual_pointer_v1` and starts drags.
+
+## Milestones
+
+0. **Drag and drop and detection spike.** Open an SCTK layer-shell surface on Sway. Print the detected `Capabilities` and `Compositor`. Accept a drop from Nautilus and log the offered MIME types and actions. Drag one test icon into Nautilus as `text/uri-list`. Measure RSS. Repeat the checklist on nested Hyprland and niri.
+1. **Icon grid.** Read `XDG_DESKTOP_DIR`, show icons with subsurfaces, watch with inotify. Double-click opens the file or folder.
+2. **Interaction.** Selection, rubber band, keyboard navigation, rename (layer-shell keyboard interactivity `on_demand`), saved positions.
+3. **Drag and drop.** dnd core, `DndEvent` hooks, URI list format, desktop handlers. Both directions with Nautilus, move on the desktop, copy and move actions.
+4. **File operations.** Clipboard copy, cut and paste with the GNOME clipboard format. Trash. Context menu as an `xdg_popup` with the layer surface as parent.
+5. **Multi-output.** Behavior depends on open question 2.
+
+## Risks
+
+- The Nautilus MIME list and action negotiation are not verified (milestone 0).
+- The behavior of layer-shell surfaces as drag sources and drop targets can differ between compositors. Milestone 0 tests each development compositor.
+- The RAM numbers are estimates. Measure RSS at each milestone.
+- Custom text input (rename) without a toolkit: IME support needs `zwp_text_input_v3`.
+
+## Open questions
+
+1. Does the desktop draw the wallpaper, or stay transparent above the wallpaper tool? Transparent uses much less memory.
+2. With more than one output: icons on one output or on all outputs?
