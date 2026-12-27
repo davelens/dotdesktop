@@ -98,24 +98,7 @@ mod tests {
     use std::{collections::HashMap, os::unix::fs::symlink};
 
     use super::*;
-
-    /// A temporary directory removed on drop; never the real home.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(test: &str) -> TempDir {
-            let dir = std::env::temp_dir().join(format!("fileops-{}-{test}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::test_util::TempDir;
 
     fn parse(text: &str) -> Option<PathBuf> {
         parse_user_dirs(text, Path::new("/home/u"))

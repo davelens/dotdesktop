@@ -48,7 +48,9 @@ client=target/debug/examples/dnd_client
 
 # Fixture desktop folder: the desktop never sees the real home folders.
 mkdir -p "$tmp/desktop/Folder"
-touch "$tmp/desktop/icon file.txt" "$tmp/desktop/b.txt" "$tmp/desktop/.hidden"
+touch "$tmp/desktop/icon file.txt" "$tmp/desktop/b.txt" "$tmp/desktop/notes.qqq" "$tmp/desktop/.hidden"
+# Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home is never created.
+share=$PWD/tests/smoke/share
 
 # -V: the socket name is an INFO log line.
 env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY \
@@ -65,8 +67,12 @@ SWAYSOCK=$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$sway_pid.sock
 export SWAYSOCK
 echo "smoke: headless sway on $WAYLAND_DISPLAY"
 
+# The icon URIs point into $tmp; nobody opens them.
+icon_uri="file://$tmp/desktop/icon%20file.txt"
+
+# The probe reads the real system MIME and icon data, nothing from the real home.
 status=0
-timeout 10 "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
+timeout 10 env -u XDG_DATA_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "probe exit $status"
 for line in \
   "compositor=sway" \
@@ -77,26 +83,41 @@ for line in \
   grep -qxF "$line" "$tmp/probe.log" || fail "probe lacks '$line'"
 done
 sed 's/^/smoke: probe: /' "$tmp/probe.log"
+adwaita=/usr/share/icons/Adwaita/scalable/mimetypes
+if [[ -f /usr/share/icons/Adwaita/index.theme && -f /usr/share/mime/globs2 ]]; then
+  expected=(
+    "icon x=32 y=24 size=64 mime=text/plain icon=$adwaita/text-x-generic.svg uri=file://$tmp/desktop/b.txt"
+    "icon x=32 y=134 size=64 mime=inode/directory icon=$adwaita/inode-directory.svg uri=file://$tmp/desktop/Folder"
+    "icon x=32 y=244 size=64 mime=text/plain icon=$adwaita/text-x-generic.svg uri=$icon_uri"
+    "icon x=32 y=354 size=64 mime=application/octet-stream icon=$adwaita/application-x-generic.svg uri=file://$tmp/desktop/notes.qqq"
+    "icons=4 rasters=3"
+  )
+  actual=$(grep -xF "${expected[@]/#/-e}" "$tmp/probe.log" || true)
+  [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "system theme lines differ: $actual"
+  echo "smoke: system theme ok"
+else
+  echo "smoke: skip system theme check (Adwaita not found)"
+fi
 
-# The icon URIs point into $tmp; nobody opens them.
-icon_uri="file://$tmp/desktop/icon%20file.txt"
-"$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
 expected=(
-  "desktop dir=$tmp/desktop entries=3"
-  "icon x=32 y=24 size=64 kind=file uri=file://$tmp/desktop/b.txt"
-  "icon x=32 y=134 size=64 kind=folder uri=file://$tmp/desktop/Folder"
-  "icon x=32 y=244 size=64 kind=file uri=$icon_uri"
+  "desktop dir=$tmp/desktop entries=4"
+  "icon x=32 y=24 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=file://$tmp/desktop/b.txt"
+  "icon x=32 y=134 size=64 mime=inode/directory icon=$share/icons/hicolor/48x48/places/folder.png uri=file://$tmp/desktop/Folder"
+  "icon x=32 y=244 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=$icon_uri"
+  "icon x=32 y=354 size=64 mime=application/octet-stream icon=none uri=file://$tmp/desktop/notes.qqq"
+  "icons=4 rasters=2"
 )
 actual=$(grep -xF "${expected[@]/#/-e}" "$tmp/run.log" || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "grid lines differ: $actual"
 ! grep -qF ".hidden" "$tmp/run.log" || fail "hidden entry listed"
-sed -n 's/^\(desktop\|icon\) /smoke: run: &/p' "$tmp/run.log"
+sed -n 's/^\(desktop\|icon\|icons=\)/smoke: run: &/p' "$tmp/run.log"
 
 # Pixel check, before the first client covers part of b.txt: icon centres.
 if command -v grim >/dev/null; then
-  for check in "64 56 3584e4" "64 166 e5a50a" "64 276 3584e4"; do
+  for check in "64 56 26a269" "64 166 c01c28" "64 276 26a269" "64 386 3584e4"; do
     read -r x y want <<<"$check"
     rgb=
     for try in $(seq 20); do

@@ -147,7 +147,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     while client.exit.is_none() {
         event_queue.blocking_dispatch(&mut client)?;
     }
-    conn.flush()?;
+    // A hang-up drops unread requests (such as `finish`), so wait until Sway has read them.
+    conn.roundtrip()?;
     Ok(ExitCode::from(client.exit.unwrap_or(2)))
 }
 
@@ -393,6 +394,9 @@ impl Dispatch<WlCallback, ()> for Client {
                 client.button(ButtonState::Released);
             }
             Step::SourceSync => {
+                // The new virtual pointer adds the seat's pointer capability; the desktop then
+                // makes a new `wl_pointer`. A press before that arrives at Sway is lost.
+                sleep(Duration::from_millis(50));
                 client.step = Step::PressSync;
                 client.button(ButtonState::Pressed);
                 client.sync();

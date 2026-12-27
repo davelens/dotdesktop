@@ -1,7 +1,36 @@
 //! File operations shared by the desktop and a future file manager.
 
 pub mod desktop;
+pub mod icons;
+pub mod mime;
 pub mod uri;
+pub mod xdg;
 
 pub use desktop::{Entry, Kind, desktop_dir, list, parse_user_dirs};
+pub use icons::IconTheme;
+pub use mime::MimeDb;
 pub use uri::file_uri;
+pub use xdg::{data_dirs, icon_dirs};
+
+#[cfg(test)]
+mod test_util {
+    use std::{fs, path::PathBuf};
+
+    /// A temporary directory removed on drop; never the real home.
+    pub struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub fn new(test: &str) -> TempDir {
+            let dir = std::env::temp_dir().join(format!("fileops-{}-{test}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}

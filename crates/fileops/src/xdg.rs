@@ -1,0 +1,90 @@
+//! XDG Base Directory data folders and Icon Theme spec base folders.
+
+use std::path::PathBuf;
+
+/// `$XDG_DATA_HOME` (else `$HOME/.local/share`), then `$XDG_DATA_DIRS`; relative values are ignored.
+pub fn data_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let data_home = env("XDG_DATA_HOME")
+        .filter(|v| v.starts_with('/'))
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".local/share")));
+    let dirs = env("XDG_DATA_DIRS")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    data_home
+        .into_iter()
+        .chain(
+            dirs.split(':')
+                .filter(|d| d.starts_with('/'))
+                .map(PathBuf::from),
+        )
+        .collect()
+}
+
+/// `$HOME/.icons`, then `<data dir>/icons` for each data folder, then `/usr/share/pixmaps`.
+pub fn icon_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let home = env("HOME").filter(|h| !h.is_empty());
+    home.map(|h| PathBuf::from(h).join(".icons"))
+        .into_iter()
+        .chain(data_dirs(env).into_iter().map(|d| d.join("icons")))
+        .chain([PathBuf::from("/usr/share/pixmaps")])
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| vars.get(key).cloned()
+    }
+
+    fn paths(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn defaults_with_home_only() {
+        let e = env(&[("HOME", "/home/u")]);
+        assert_eq!(
+            data_dirs(&e),
+            paths(&["/home/u/.local/share", "/usr/local/share", "/usr/share"])
+        );
+        assert_eq!(
+            icon_dirs(&e),
+            paths(&[
+                "/home/u/.icons",
+                "/home/u/.local/share/icons",
+                "/usr/local/share/icons",
+                "/usr/share/icons",
+                "/usr/share/pixmaps",
+            ])
+        );
+    }
+
+    #[test]
+    fn set_values_relative_ignored() {
+        let e = env(&[
+            ("HOME", "/home/u"),
+            ("XDG_DATA_HOME", "/data"),
+            ("XDG_DATA_DIRS", "/a:rel/b:/c"),
+        ]);
+        assert_eq!(data_dirs(&e), paths(&["/data", "/a", "/c"]));
+        let e = env(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "rel")]);
+        assert_eq!(data_dirs(&e)[0], PathBuf::from("/home/u/.local/share"));
+    }
+
+    #[test]
+    fn without_home() {
+        let e = env(&[("XDG_DATA_DIRS", "/a")]);
+        assert_eq!(data_dirs(&e), paths(&["/a"]));
+        assert_eq!(icon_dirs(&e), paths(&["/a/icons", "/usr/share/pixmaps"]));
+    }
+}

@@ -1,0 +1,13 @@
+[Icon Theme]
+Name=Hicolor
+Directories=48x48/places,scalable/mimetypes
+
+[48x48/places]
+Size=48
+Type=Fixed
+
+[scalable/mimetypes]
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable

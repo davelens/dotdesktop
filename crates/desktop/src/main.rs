@@ -1,8 +1,9 @@
 mod dnd;
 mod icon;
 mod platform;
+mod raster;
 
-use std::{error::Error, path::PathBuf, process::ExitCode};
+use std::{collections::HashMap, error::Error, path::PathBuf, process::ExitCode};
 
 use calloop::{
     EventLoop,
@@ -103,6 +104,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         desktop.display(),
         entries.len()
     );
+    let env = |key: &str| std::env::var(key).ok();
+    let mime_db = fileops::MimeDb::load(&fileops::data_dirs(env));
+    // shortcut: fixed Adwaita theme, read the user's icon theme setting when another theme is needed
+    let theme = fileops::IconTheme::load("Adwaita", &fileops::icon_dirs(env));
 
     let compositor_state = CompositorState::bind(&globals, &qh)?;
     let layer_shell = LayerShell::bind(&globals, &qh)?;
@@ -156,6 +161,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         file_buffer,
         folder_buffer,
         entries,
+        mime_db,
+        theme,
         icons: Vec::new(),
         dnd,
         configured: false,
@@ -185,14 +192,33 @@ fn solid_shm_buffer(
     argb: u32,
     qh: &QueueHandle<State>,
 ) -> Result<WlBuffer, Box<dyn Error>> {
+    shm_buffer(
+        shm,
+        width,
+        height,
+        |bytes| {
+            // New pool memory is already zero; writing zeros would only touch pages and grow RSS.
+            if argb != 0 {
+                for pixel in bytes.as_chunks_mut::<4>().0 {
+                    *pixel = argb.to_le_bytes();
+                }
+            }
+        },
+        qh,
+    )
+}
+
+/// An ARGB8888 buffer whose zeroed pixel bytes `fill` writes; the pool is unmapped after.
+fn shm_buffer(
+    shm: &Shm,
+    width: u32,
+    height: u32,
+    fill: impl FnOnce(&mut [u8]),
+    qh: &QueueHandle<State>,
+) -> Result<WlBuffer, Box<dyn Error>> {
     let (w, h) = (width as i32, height as i32);
     let mut pool = RawPool::new((w * h * 4) as usize, shm)?;
-    // New pool memory is already zero; writing zeros would only touch pages and grow RSS.
-    if argb != 0 {
-        for pixel in pool.mmap().as_chunks_mut::<4>().0 {
-            *pixel = argb.to_le_bytes();
-        }
-    }
+    fill(&mut pool.mmap()[..]);
     Ok(pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, (), qh))
 }
 
@@ -204,11 +230,13 @@ struct State {
     viewport: Option<WpViewport>,
     buffer: Option<WlBuffer>,
     subcompositor: SubcompositorState,
-    /// Icon rasters, one per kind, shared by all icons of that kind.
+    /// Placeholder rasters, one per kind, for entries without a theme icon.
     file_buffer: WlBuffer,
     folder_buffer: WlBuffer,
     /// Desktop folder entries, turned into `icons` at the first configure.
     entries: Vec<fileops::Entry>,
+    mime_db: fileops::MimeDb,
+    theme: fileops::IconTheme,
     icons: Vec<icon::DesktopIcon>,
     /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
@@ -245,21 +273,46 @@ impl LayerShellHandler for State {
         surface.attach(self.buffer.as_ref(), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         if !self.configured {
+            // One icon lookup and one raster per MIME type, shared by its icons.
+            let mut rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)> = HashMap::new();
             // shortcut: layout from the first configure, re-lay out on output changes in M5
             self.icons = std::mem::take(&mut self.entries)
                 .into_iter()
                 .enumerate()
                 .map(|(i, entry)| {
                     let (x, y) = icon::grid_position(i, h);
-                    let (buffer, kind) = match entry.kind {
-                        fileops::Kind::File => (&self.file_buffer, "file"),
-                        fileops::Kind::Folder => (&self.folder_buffer, "folder"),
-                    };
+                    let mime = self.mime_db.mime_type(&entry.name, entry.kind);
+                    let (path, buffer) = rasters.entry(mime.to_string()).or_insert_with(|| {
+                        let path = self
+                            .theme
+                            .lookup(&self.mime_db.icon_names(mime), icon::SIZE);
+                        let buffer = path
+                            .as_deref()
+                            .and_then(|p| raster::load(p, icon::SIZE))
+                            .map(|pixels| {
+                                let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
+                                shm_buffer(&self.shm, icon::SIZE, icon::SIZE, fill, qh)
+                                    .expect("create icon wl_shm buffer")
+                            });
+                        (path, buffer)
+                    });
+                    let buffer = buffer.as_ref().unwrap_or(match entry.kind {
+                        fileops::Kind::File => &self.file_buffer,
+                        fileops::Kind::Folder => &self.folder_buffer,
+                    });
+                    let path = path
+                        .as_ref()
+                        .map_or("none".into(), |p| p.display().to_string());
                     let uri = fileops::file_uri(&entry.path);
-                    println!("icon x={x} y={y} size={} kind={kind} uri={uri}", icon::SIZE);
+                    println!(
+                        "icon x={x} y={y} size={} mime={mime} icon={path} uri={uri}",
+                        icon::SIZE
+                    );
                     icon::DesktopIcon::new(&self.subcompositor, surface, (x, y), buffer, uri, qh)
                 })
                 .collect();
+            let made = rasters.values().filter(|(_, b)| b.is_some()).count();
+            println!("icons={} rasters={made}", self.icons.len());
         }
         self.layer.commit();
 
