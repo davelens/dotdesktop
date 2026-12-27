@@ -188,6 +188,7 @@ The largest cost is screen buffers. One 3840×2160 ARGB buffer is 33 MB. Double 
 3. Each icon is a `wl_subsurface`. All icons of one MIME type share one 64×64 raster `wl_buffer` (16 KB). Each icon has a label `wl_subsurface` (a child of the icon) with its own 96 px wide buffer, as high as its text: approximately 5 KB for one line and 10 KB for two.
    - The selection highlight is one `wl_subsurface` per selected icon, a child of the icon placed below it and covering its 96×110 cell, with an empty input region. All highlights share one 1×1 buffer (`wp_single_pixel_buffer_v1`, or a 1×1 shm buffer) that each highlight's `wp_viewport` scales; without `wp_viewporter` they share one 96×110 shm buffer (42 KB). Make it on select and destroy it on unselect (M2a).
 4. The selection rectangle during a rubber-band drag is one more subsurface. Destroy it after the drag.
+   - The band rectangle is a child of the layer surface, made at the drag threshold (a new subsurface is the top-most sibling, so it is above the icons and their highlights), with an empty input region. It uses the shared 1×1 highlight buffer, scaled by its own `wp_viewport` to the band (at least 1×1). It is destroyed at the release. Without `wp_viewporter` there is no rectangle; the band still selects (M2b).
 5. The wallpaper stays in `swaybg` (or the wallpaper tool of the compositor). The compositor composites the layers.
 
 Result: memory grows with the number of icons, not with the screen size.

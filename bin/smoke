@@ -14,10 +14,11 @@ sway_pid=
 desk_pid=
 fm1_pid=
 bus_pid=
+band_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $desk_pid $fm1_pid $sway_pid $bus_pid; do
+  for pid in $band_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -306,6 +307,76 @@ click_select 5 640 360
 expect_sel clear "unselect uri=file://$tmp/desktop/b.txt" "selected=0"
 echo "smoke: select clear ok"
 
+# Rubber band: left drags from the empty desktop at (200, 40); nothing is selected before.
+# band_start <step> <hold_ms> <x> <y>...: the band client in the background; 'mark' is the run
+# log line count before it.
+band_start() {
+  mark=$(wc -l <"$tmp/run.log")
+  timeout 10 "$client" --band "${@:2}" >"$tmp/client-band$1.log" 2>&1 &
+  band_pid=$!
+}
+# band_wait <step>: the band client exits 0 after the release.
+band_wait() {
+  local status=0
+  wait "$band_pid" || status=$?
+  band_pid=
+  [[ $status -eq 0 ]] || fail "band step $1: client exit $status"
+  grep -qxF "client band released" "$tmp/client-band$1.log" || fail "band step $1: no 'client band released'"
+}
+# band_sel <n>: wait up to 10 s for <n> selection lines after 'mark'; 'sel' holds them.
+band_sel() {
+  for _ in $(seq 100); do
+    sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(select |unselect |selected=|band )' || true)
+    [[ $(grep -c . <<<"$sel") -ge $1 ]] && break
+    sleep 0.1
+  done
+}
+b_uri="file://$tmp/desktop/b.txt"
+folder_sel_uri="file://$tmp/desktop/Folder"
+band_start 1 3000 200 40 80 180 80 100
+wait_for "$tmp/client-band1.log" '^client band moved$' || fail "band step 1: no 'client band moved'"
+band_sel 6
+expect_sel "band grow shrink (motions)" "band start x=200 y=40" "select uri=$b_uri" \
+  "select uri=$folder_sel_uri" "selected=2" "unselect uri=$folder_sel_uri" "selected=1"
+pixels 150 60 $highlight 104 30 $highlight 104 140 000000
+band_wait 1
+band_sel 7
+expect_sel "band grow shrink" "band start x=200 y=40" "select uri=$b_uri" \
+  "select uri=$folder_sel_uri" "selected=2" "unselect uri=$folder_sel_uri" "selected=1" \
+  "band end selected=1"
+sed 's/^/smoke: run: /' <<<"$sel"
+pixels 150 60 000000
+echo "smoke: band grow shrink ok"
+
+band_start 2 0 200 40 80 180
+band_wait 2
+band_sel 7
+expect_sel "band select" "unselect uri=$b_uri" "selected=0" "band start x=200 y=40" \
+  "select uri=$b_uri" "select uri=$folder_sel_uri" "selected=2" "band end selected=2"
+sed 's/^/smoke: run: /' <<<"$sel"
+pixels 104 30 $highlight 104 140 $highlight
+echo "smoke: band select ok"
+
+# Drag from Folder's icon while b.txt and Folder are selected: the selection stays.
+mark=$(wc -l <"$tmp/run.log")
+status=0
+timeout 10 "$client" --receive 64 166 >"$tmp/client-band3.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "band keep on drag: client exit $status"
+for line in "client uri=$folder_sel_uri" "client received"; do
+  grep -qxF "$line" "$tmp/client-band3.log" || fail "band keep on drag: client lacks '$line'"
+done
+after "$mark" '^dnd source finished$' || fail "band keep on drag: no 'dnd source finished'"
+after "$mark" "^dnd source start uri=$folder_sel_uri\$" || fail "band keep on drag: no 'dnd source start'"
+sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(select |unselect |selected=|band )' || true)
+[[ -z $sel ]] || fail "band keep on drag: selection lines: $sel"
+pixels 104 30 $highlight 104 140 $highlight
+echo "smoke: band keep on drag ok"
+
+click_select 6 64 56
+expect_sel "band click" "unselect uri=$folder_sel_uri" "selected=1"
+pixels 104 30 $highlight 104 140 000000
+echo "smoke: band click ok"
+
 # Accepted drop: the URIs point into $tmp and are only logged, never opened.
 status=0
 timeout 10 "$client" 640 360 "file://$tmp/drop%20one.txt" "file://$tmp/two.txt" \
@@ -343,7 +414,12 @@ for line in \
   "client received"; do
   grep -qxF "$line" "$tmp/client3.log" || fail "outgoing drag: client lacks '$line'"
 done
-wait_for "$tmp/run.log" '^dnd source finished' || fail "outgoing drag: no 'dnd source finished'"
+# The band block's drag finished once before.
+for _ in $(seq 100); do
+  [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 2 ]] && break
+  sleep 0.1
+done
+[[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 2 ]] || fail "outgoing drag: no 'dnd source finished'"
 for line in \
   "dnd source start uri=$icon_uri" \
   "dnd source send mime=text/uri-list" \
@@ -367,11 +443,11 @@ if [[ $labels -gt 0 ]]; then
     grep -qxF "$line" "$tmp/client4.log" || fail "label drag: client lacks '$line'"
   done
   for _ in $(seq 100); do
-    [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 2 ]] && break
+    [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 3 ]] && break
     sleep 0.1
   done
   [[ $(grep -cxF "dnd source start uri=$icon_uri" "$tmp/run.log") -eq 2 ]] || fail "label drag: not two 'dnd source start'"
-  [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -eq 2 ]] || fail "label drag: not two 'dnd source finished'"
+  [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -eq 3 ]] || fail "label drag: not three 'dnd source finished'"
   ! grep -qxF "dnd source cancelled" "$tmp/run.log" || fail "label drag: source cancelled"
   sed 's/^/smoke: client: /' "$tmp/client4.log"
 fi

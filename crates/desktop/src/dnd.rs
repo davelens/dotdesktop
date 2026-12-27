@@ -1,7 +1,7 @@
 //! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the URI of an
 //! icon of the icon grid out after a motion past the drag threshold. A double-click on an icon
-//! opens its entry. Every left press first updates the selection (`State::press_select`). The
-//! dnd core replaces it in M3.
+//! opens its entry. Every left press first updates the selection (`State::press_select`); a left
+//! drag on the empty desktop is the rubber band (`select::Band`). The dnd core replaces it in M3.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -26,9 +26,10 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         pointer::{PointerData, PointerEvent, PointerEventKind, PointerHandler},
     },
+    shell::WaylandSurface,
 };
 
-use crate::State;
+use crate::{State, select::Band};
 
 const URI_LIST: &str = "text/uri-list";
 const BTN_LEFT: u32 = 0x110;
@@ -46,6 +47,8 @@ pub struct Dnd {
     source_action: Option<DndAction>,
     /// The left press that a motion past the threshold turns into a drag.
     press: Option<Press>,
+    /// The left press on the empty desktop: a motion past the threshold starts the rubber band.
+    band: Option<Band>,
     /// Pointer, icon surface and time of the last left press on an icon, for double-clicks.
     last_press: Option<((WlPointer, WlSurface), u32)>,
     loop_handle: LoopHandle<'static, State>,
@@ -72,6 +75,7 @@ impl Dnd {
             source: None,
             source_action: None,
             press: None,
+            band: None,
             last_press: None,
             loop_handle,
         })
@@ -321,6 +325,8 @@ struct Press {
     serial: u32,
     position: (f64, f64),
     uri: String,
+    /// The press kept a multi-selection: the release selects only this icon.
+    select_on_release: bool,
 }
 
 /// Motion past this many pixels on either axis after a press starts a drag (GTK's default).
@@ -355,8 +361,13 @@ impl PointerHandler for State {
                     let hit = self.icons.iter().position(|icon| {
                         icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
                     });
-                    self.press_select(hit, qh);
+                    let select_on_release = self.press_select(hit, qh);
                     let Some(icon) = hit.map(|i| &self.icons[i]) else {
+                        if &event.surface == self.layer.wl_surface() {
+                            let (x, y) = event.position;
+                            let start = (x.round() as i32, y.round() as i32);
+                            self.dnd().band = Some(Band::new(pointer.clone(), start));
+                        }
                         continue;
                     };
                     let key = (pointer.clone(), icon.surface.clone());
@@ -374,17 +385,46 @@ impl PointerHandler for State {
                         serial,
                         position: event.position,
                         uri,
+                        select_on_release,
                     });
                 }
                 PointerEventKind::Release {
                     button: BTN_LEFT, ..
                 } => {
                     let dnd = self.dnd();
-                    if dnd.press.as_ref().is_some_and(|p| &p.pointer == pointer) {
-                        dnd.press = None;
+                    let press = dnd.press.take_if(|p| &p.pointer == pointer);
+                    let band = dnd.band.take_if(|b| &b.pointer == pointer);
+                    if let Some(press) = press.filter(|p| p.select_on_release) {
+                        // `None` when a watch sync removed the icon.
+                        let hit = self.icons.iter().position(|icon| {
+                            icon.surface == press.surface
+                                || icon.label.as_ref() == Some(&press.surface)
+                        });
+                        if let Some(i) = hit {
+                            self.release_select(i, qh);
+                        }
+                    }
+                    if let Some(band) = band {
+                        self.band_end(band);
                     }
                 }
                 PointerEventKind::Motion { .. } => {
+                    let on_layer = &event.surface == self.layer.wl_surface();
+                    let dnd = self.dnd();
+                    if let Some(mut band) = dnd.band.take_if(|b| &b.pointer == pointer && on_layer)
+                    {
+                        let (x, y) = event.position;
+                        let start = (band.start.0 as f64, band.start.1 as f64);
+                        if !band.started && past_drag_threshold(start, event.position) {
+                            println!("band start x={} y={}", band.start.0, band.start.1);
+                            band.started = true;
+                        }
+                        if band.started {
+                            self.band_motion(&mut band, (x.round() as i32, y.round() as i32), qh);
+                        }
+                        self.dnd().band = Some(band);
+                        continue;
+                    }
                     let dnd = self.dnd();
                     let Some(press) = dnd.press.take_if(|p| {
                         &p.pointer == pointer

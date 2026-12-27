@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M2b — rubber band selection
+Next: M2c — keyboard navigation
 
 ## Ask
 
@@ -83,6 +83,13 @@ Follow-ups (from the [M2a Outcome](desktop-m2a-goal.md#outcome)):
 - Fixed highlight colour (Adwaita accent `#3584e4` at 50 %): no theme or accent setting is read. Read the accent colour when another theme is needed.
 - Selection uses the same pointer as the double-click: without `wl_data_device_manager` there is no selection (the M1e pointer follow-up covers it).
 
+Follow-ups (from the [M2b Outcome](desktop-m2b-goal.md#outcome)):
+
+- No band rectangle without `wp_viewporter` (the `FullShm` highlight buffer is cell-size); the band still selects. Add a band-size shm buffer only when a compositor without `wp_viewporter` matters.
+- The band has no outline: a fill in the highlight colour only.
+- A drag from a multi-selection carries only the pressed icon's URI until M3 (outgoing drag of real icons).
+- No additive band (Ctrl or Shift): the band replaces the selection until modifiers come with M2c.
+
 ### M3 — Drag and drop (open)
 
 dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: to be cut.
@@ -114,7 +121,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M1e | Double-click on a file opens it through `mimeapps.list` and its `.desktop` entry; fixture smoke test | M1d | [brief](desktop-m1e-goal.md) | done |
 | M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | [brief](desktop-m1f-goal.md) | done |
 | M2a | Click selection: a left press on an icon selects only it, a press on the empty desktop clears it; a highlight subsurface below each selected icon (shared 1×1 buffer, scaled by a viewport) | M1f | [brief](desktop-m2a-goal.md) | done |
-| M2b | Rubber band: a left press and drag on the empty desktop shows one rectangle subsurface (destroyed after) and selects the icons it touches; a press on an icon of a multi-selection keeps it | M2a | — | open |
+| M2b | Rubber band: a left press and drag on the empty desktop shows one rectangle subsurface (destroyed after) and selects the icons it touches; a press on an icon of a multi-selection keeps it | M2a | [brief](desktop-m2b-goal.md) | done |
 | M2c | Keyboard: layer keyboard interactivity `on_demand`; arrow keys move the selection, Enter opens, Escape clears, Ctrl+A selects all, Ctrl+click toggles; test client with `zwp_virtual_keyboard_v1` | M2b | — | open |
 | M2d | Rename: F2 on one selected icon edits its label in place; Enter renames the file in the desktop folder without overwrite, Escape cancels; no IME | M2c | — | open |
 | M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | — | open |

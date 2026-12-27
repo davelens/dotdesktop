@@ -13,7 +13,7 @@ use smithay_client_toolkit::{
     subcompositor::SubcompositorState,
 };
 
-use crate::State;
+use crate::{State, label, select::Rect};
 
 pub const SIZE: u32 = 64;
 pub const CELL_W: i32 = 96;
@@ -32,6 +32,8 @@ pub struct DesktopIcon {
     subsurface: WlSubsurface,
     /// Label surface, a child of `surface`.
     pub label: Option<WlSurface>,
+    /// `Label::height`; 0 without a label.
+    label_height: u32,
     label_parts: Option<(WlSubsurface, WlBuffer)>,
     pub uri: String,
     highlight: Option<Highlight>,
@@ -54,7 +56,7 @@ impl DesktopIcon {
         entry: fileops::Entry,
         (x, y): (i32, i32),
         buffer: &WlBuffer,
-        label: Option<WlBuffer>,
+        label: Option<(WlBuffer, u32)>,
         uri: String,
         qh: &QueueHandle<State>,
     ) -> DesktopIcon {
@@ -62,7 +64,8 @@ impl DesktopIcon {
         subsurface.set_position(x, y);
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        let label = label.map(|buffer| {
+        let label_height = label.as_ref().map_or(0, |(_, h)| *h);
+        let label = label.map(|(buffer, _)| {
             let (subsurface, label) = subcompositor.create_subsurface(surface.clone(), qh);
             subsurface.set_position(LABEL_OFFSET.0, LABEL_OFFSET.1);
             label.attach(Some(&buffer), 0, 0);
@@ -80,10 +83,18 @@ impl DesktopIcon {
             surface,
             subsurface,
             label,
+            label_height,
             label_parts,
             uri,
             highlight: None,
         }
+    }
+
+    /// The band touches the icon square or the label; the cell margins do not count.
+    pub fn touched_by(&self, band: &Rect) -> bool {
+        icon_rects(self.position, self.label_height)
+            .iter()
+            .any(|r| r.intersects(band))
     }
 
     pub fn selected(&self) -> bool {
@@ -157,6 +168,24 @@ impl DesktopIcon {
     }
 }
 
+/// The icon square and the label of an icon at `(x, y)`; the label is 0 high without one.
+pub fn icon_rects((x, y): (i32, i32), label_height: u32) -> [Rect; 2] {
+    [
+        Rect {
+            x,
+            y,
+            w: SIZE as i32,
+            h: SIZE as i32,
+        },
+        Rect {
+            x: x + LABEL_OFFSET.0,
+            y: y + LABEL_OFFSET.1,
+            w: label::WIDTH as i32,
+            h: label_height as i32,
+        },
+    ]
+}
+
 /// Top-left corner of the icon square of grid cell `index`, column-major, for an output
 /// `height` pixels high.
 pub fn grid_position(index: usize, height: u32) -> (i32, i32) {
@@ -170,7 +199,34 @@ pub fn grid_position(index: usize, height: u32) -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::grid_position;
+    use super::{grid_position, icon_rects};
+    use crate::select::Rect;
+
+    #[test]
+    fn band_touches_label_only() {
+        let [square, label] = icon_rects((32, 24), 18);
+        assert_eq!(
+            square,
+            Rect {
+                x: 32,
+                y: 24,
+                w: 64,
+                h: 64
+            }
+        );
+        assert_eq!(
+            label,
+            Rect {
+                x: 16,
+                y: 92,
+                w: 96,
+                h: 18
+            }
+        );
+        let band = Rect::from_corners((200, 95), (100, 100));
+        assert!(label.intersects(&band));
+        assert!(!square.intersects(&band));
+    }
 
     #[test]
     fn grid_first_column() {

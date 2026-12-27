@@ -5,6 +5,9 @@
 //! reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
 //! Click: `dnd_client --click <x> <y> <gap_ms>` clicks twice at an output position, `gap_ms` apart.
 //! Exit: 0 after the clicks, 2 on a setup error.
+//! Band: `dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...` presses at the first point,
+//! moves to each further point, holds `hold_ms` and releases. Exit: 0 after the release, 2 on a
+//! setup error.
 
 use std::{
     error::Error,
@@ -80,10 +83,12 @@ const GLOBALS: [&str; 7] = [
 ];
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    let Some((mode, mimes, target, uris)) = parse_args(std::env::args().skip(1).collect()) else {
+    let Some((mode, mimes, target, uris, points)) = parse_args(std::env::args().skip(1).collect())
+    else {
         eprintln!("usage: dnd_client [--mime <type>] <x> <y> <uri>...");
         eprintln!("       dnd_client --receive <x> <y>");
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
+        eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
         return Ok(ExitCode::from(2));
     };
 
@@ -136,6 +141,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         mimes,
         uris,
         target,
+        points,
         conn: conn.clone(),
         qh: qh.clone(),
         mode,
@@ -160,17 +166,39 @@ enum Mode {
     Receive,
     /// Two clicks, this many milliseconds apart.
     Click(u64),
+    /// A press, motions, a hold of this many milliseconds and a release.
+    Band(u64),
 }
 
-/// MIME types and URIs are empty in receive and click mode.
-type Args = (Mode, Vec<String>, (u32, u32), Vec<String>);
+/// MIME types and URIs are empty in receive, click and band mode; the further band points are
+/// empty in the other modes.
+type Args = (Mode, Vec<String>, (u32, u32), Vec<String>, Vec<(u32, u32)>);
 
 fn parse_args(mut args: Vec<String>) -> Option<Args> {
     if let [flag, x, y] = args.as_slice()
         && flag == "--receive"
     {
         let target = (x.parse().ok()?, y.parse().ok()?);
-        return Some((Mode::Receive, Vec::new(), target, Vec::new()));
+        return Some((Mode::Receive, Vec::new(), target, Vec::new(), Vec::new()));
+    }
+    if let [flag, hold, coords @ ..] = args.as_slice()
+        && flag == "--band"
+    {
+        if coords.len() < 4 || coords.len() % 2 != 0 {
+            return None;
+        }
+        let mut points = coords
+            .chunks(2)
+            .map(|p| Some((p[0].parse().ok()?, p[1].parse().ok()?)))
+            .collect::<Option<Vec<(u32, u32)>>>()?;
+        let target = points.remove(0);
+        return Some((
+            Mode::Band(hold.parse().ok()?),
+            Vec::new(),
+            target,
+            Vec::new(),
+            points,
+        ));
     }
     if let [flag, x, y, gap] = args.as_slice()
         && flag == "--click"
@@ -180,6 +208,7 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
             Mode::Click(gap.parse().ok()?),
             Vec::new(),
             target,
+            Vec::new(),
             Vec::new(),
         ));
     }
@@ -201,6 +230,7 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
         mimes,
         (x.parse().ok()?, y.parse().ok()?),
         uris.to_vec(),
+        Vec::new(),
     ))
 }
 
@@ -232,6 +262,10 @@ enum Step {
     ClickSync,
     /// Click: the sync after the clicks.
     ClickedSync,
+    /// Band: the sync after the motion to the first point.
+    BandSync,
+    /// Band: the sync after the release.
+    BandReleasedSync,
 }
 
 struct Client {
@@ -250,6 +284,8 @@ struct Client {
     mimes: Vec<String>,
     uris: Vec<String>,
     target: (u32, u32),
+    /// Band: the points after `target`.
+    points: Vec<(u32, u32)>,
     conn: Connection,
     qh: QueueHandle<Client>,
     mode: Mode,
@@ -303,6 +339,11 @@ impl Client {
             }
             Mode::Click(_) => {
                 self.step = Step::ClickSync;
+                self.move_to(self.target);
+                self.sync();
+            }
+            Mode::Band(_) => {
+                self.step = Step::BandSync;
                 self.move_to(self.target);
                 self.sync();
             }
@@ -465,6 +506,37 @@ impl Dispatch<WlCallback, ()> for Client {
             }
             Step::ClickedSync => {
                 println!("client clicked");
+                client.exit = Some(0);
+            }
+            Step::BandSync => {
+                let Mode::Band(hold) = client.mode else {
+                    return;
+                };
+                // As before the receive press: the new virtual pointer must reach the desktop first.
+                sleep(Duration::from_millis(50));
+                client.button(ButtonState::Pressed);
+                // Flushed so that each motion reaches the desktop in its own frame.
+                for i in 0..=client.points.len() {
+                    if i > 0 {
+                        client.move_to(client.points[i - 1]);
+                    }
+                    if let Err(e) = client.conn.flush() {
+                        eprintln!("client: flush error {e}");
+                        client.exit = Some(2);
+                        return;
+                    }
+                    if i > 0 {
+                        sleep(Duration::from_millis(50));
+                    }
+                }
+                println!("client band moved");
+                sleep(Duration::from_millis(hold));
+                client.button(ButtonState::Released);
+                client.step = Step::BandReleasedSync;
+                client.sync();
+            }
+            Step::BandReleasedSync => {
+                println!("client band released");
                 client.exit = Some(0);
             }
             Step::PressSync => {

@@ -424,8 +424,9 @@ impl State {
                     entry.name
                 );
                 let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
-                shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
-                    .expect("create label wl_shm buffer")
+                let buffer = shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
+                    .expect("create label wl_shm buffer");
+                (buffer, label.height)
             });
             self.icons.push(icon::DesktopIcon::new(
                 &self.subcompositor,
