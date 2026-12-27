@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M3 — drag and drop (cut into slices first)
+Next: M3b — drop files on the empty desktop
 
 ## Ask
 
@@ -118,7 +118,7 @@ Follow-ups (from the [M2e Outcome](desktop-m2e-goal.md#outcome)):
 
 ### M3 — Drag and drop (open)
 
-dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: to be cut.
+dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: M3a, M3b, M3c, M3d, M3e (cut in the [M3a brief](desktop-m3a-goal.md#slicing), approved by delegation (user AFK)).
 
 ### M4 — File operations (open)
 
@@ -151,6 +151,11 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M2c | Keyboard: layer keyboard interactivity `on_demand`; arrow keys move the selection, Enter opens, Escape clears, Ctrl+A selects all, Ctrl+click toggles; test client with `zwp_virtual_keyboard_v1` | M2b | [brief](desktop-m2c-goal.md) | done |
 | M2d | Rename: F2 on one selected icon edits its label in place; Enter renames the file in the desktop folder without overwrite, Escape cancels; no IME | M2c | [brief](desktop-m2d-goal.md) | done |
 | M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | [brief](desktop-m2e-goal.md) | done |
+| M3a | dnd core and transfer formats: `fileops::transfer` (`Transfer`, `TransferFormat`, `UriList`, `Registry`), the dnd core emits `DndEvent`s, the desktop handler logs them; no behaviour change | M2e | [brief](desktop-m3a-goal.md) | done |
+| M3b | Drop on the empty desktop: copy (or move) dropped `file://` files and folders into the desktop folder without overwrite; the new icon takes the cell under the drop | M3a | — | open |
+| M3c | Drop on a folder icon: highlight under the pointer during the drag (`Motion`), copy or move into that folder | M3b | — | open |
+| M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | — | open |
+| M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | — | open |
 
 ## Done when
 

@@ -1,13 +1,17 @@
-//! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the URI of an
-//! icon of the icon grid out after a motion past the drag threshold. A double-click on an icon
-//! opens its entry. Every left press first updates the selection (`State::press_select`); a left
-//! drag on the empty desktop is the rubber band (`select::Band`); a left press with Ctrl on an
-//! icon toggles it, with no drag or double-click. The seat's keyboards (`keys.rs`) live here with
-//! the pointers. The dnd core replaces it in M3.
+//! Drag and drop in three layers (RUST.md "Layers"): this file is the Wayland side (seat,
+//! pointers, keyboards, data device), `machine.rs` the dnd core that turns its input into
+//! `DndEvent`s, and `State::dnd_event` the desktop handler. A motion past the drag threshold
+//! drags the URI of an icon out; a double-click on an icon opens its entry. Every left press
+//! first updates the selection (`State::press_select`); a left drag on the empty desktop is the
+//! rubber band (`select::Band`); a left press with Ctrl on an icon toggles it, with no drag or
+//! double-click. The seat's keyboards (`keys.rs`) live here with the pointers.
+
+mod machine;
 
 use std::io::{ErrorKind, Read, Write};
 
 use calloop::{LoopHandle, PostAction};
+use fileops::{Registry, Transfer};
 use smithay_client_toolkit::{
     data_device_manager::{
         DataDeviceManagerState, WritePipe,
@@ -33,8 +37,8 @@ use smithay_client_toolkit::{
 };
 
 use crate::{State, select::Band};
+use machine::{Core, DndEvent};
 
-const URI_LIST: &str = "text/uri-list";
 const BTN_LEFT: u32 = 0x110;
 
 pub struct Dnd {
@@ -43,12 +47,9 @@ pub struct Dnd {
     devices: Vec<DataDevice>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
-    /// Last `selected_action` of the current drag, to log only changes.
-    action: Option<DndAction>,
-    /// The outgoing drag and its URI; dropping it destroys the `wl_data_source`.
-    source: Option<(DragSource, String)>,
-    /// Last `action` of the outgoing drag, to log only changes.
-    source_action: Option<DndAction>,
+    core: Core,
+    /// The outgoing drag and its data; dropping it destroys the `wl_data_source`.
+    source: Option<(DragSource, Transfer)>,
     /// The left press that a motion past the threshold turns into a drag.
     press: Option<Press>,
     /// The left press on the empty desktop: a motion past the threshold starts the rubber band.
@@ -76,9 +77,8 @@ impl Dnd {
             devices,
             pointers: Vec::new(),
             keyboards: Vec::new(),
-            action: None,
+            core: Core::new(Registry::default()),
             source: None,
-            source_action: None,
             press: None,
             band: None,
             last_press: None,
@@ -93,22 +93,52 @@ impl State {
             .as_mut()
             .expect("seat and data device events only arrive when Dnd is bound")
     }
+
+    /// The desktop handler: one line per event. No file operation yet (M3b).
+    fn dnd_event(&mut self, event: DndEvent) {
+        match event {
+            DndEvent::Enter {
+                formats,
+                actions: source_actions,
+                pos: (x, y),
+            } => {
+                let formats = match formats.is_empty() {
+                    true => "none".into(),
+                    false => formats.join(","),
+                };
+                println!(
+                    "dnd event enter formats={formats} source_actions={} x={x} y={y}",
+                    actions(source_actions)
+                );
+            }
+            DndEvent::Leave => println!("dnd event leave"),
+            DndEvent::Drop {
+                transfer,
+                action,
+                pos: (x, y),
+            } => {
+                println!(
+                    "dnd event drop action={} x={x} y={y} uris={}",
+                    actions(action),
+                    transfer.uris.len()
+                );
+                for uri in &transfer.uris {
+                    println!("dnd uri={uri}");
+                }
+            }
+            DndEvent::SourceDropped { action } => {
+                println!("dnd event source-dropped action={}", actions(action))
+            }
+            DndEvent::SourceFinished { action } => {
+                println!("dnd event source-finished action={}", actions(action))
+            }
+            DndEvent::SourceCancelled => println!("dnd event source-cancelled"),
+        }
+    }
 }
 
 fn drag_offer(data_device: &WlDataDevice) -> Option<DragOffer> {
     data_device.data::<DataDeviceData>()?.drag_offer()
-}
-
-fn has_uri_list(offer: &DragOffer) -> bool {
-    offer.with_mime_types(|mimes| mimes.iter().any(|m| m == URI_LIST))
-}
-
-/// URIs of a `text/uri-list` body (RFC 2483), raw: no percent-decoding.
-pub fn uri_list(text: &str) -> Vec<&str> {
-    text.split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect()
 }
 
 pub fn actions(actions: DndAction) -> String {
@@ -134,33 +164,39 @@ impl DataDeviceHandler for State {
         _: &Connection,
         _: &QueueHandle<Self>,
         data_device: &WlDataDevice,
-        _: f64,
-        _: f64,
+        x: f64,
+        y: f64,
         _: &WlSurface,
     ) {
         let Some(offer) = drag_offer(data_device) else {
             return;
         };
-        self.dnd().action = None;
-        let mimes = offer.with_mime_types(|mimes| mimes.join(","));
+        let mimes = offer.with_mime_types(<[String]>::to_vec);
         println!(
-            "dnd enter mimes={mimes} source_actions={}",
+            "dnd enter mimes={} source_actions={}",
+            mimes.join(","),
             actions(offer.source_actions)
         );
-        if has_uri_list(&offer) {
-            offer.accept_mime_type(offer.serial, Some(URI_LIST.into()));
+        let pos = (x.round() as i32, y.round() as i32);
+        let (format, event) = self.dnd().core.enter(&mimes, offer.source_actions, pos);
+        if let Some(format) = format {
+            offer.accept_mime_type(offer.serial, Some(format.into()));
             offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
         } else {
             offer.accept_mime_type(offer.serial, None);
             offer.set_actions(DndAction::empty(), DndAction::empty());
             println!("dnd reject");
         }
+        self.dnd_event(event);
     }
 
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, data_device: &WlDataDevice) {
         // SCTK keeps the offer after a leave only when it was dropped.
         if drag_offer(data_device).is_none() {
             println!("dnd leave");
+        }
+        if let Some(event) = self.dnd().core.leave() {
+            self.dnd_event(event);
         }
     }
 
@@ -177,15 +213,12 @@ impl DataDeviceHandler for State {
         let Some(offer) = drag_offer(data_device) else {
             return;
         };
-        println!(
-            "dnd drop x={} y={}",
-            offer.x.round() as i32,
-            offer.y.round() as i32
-        );
-        if !has_uri_list(&offer) {
+        let pos = (offer.x.round() as i32, offer.y.round() as i32);
+        println!("dnd drop x={} y={}", pos.0, pos.1);
+        let Some(dropped) = self.dnd().core.drop(pos) else {
             return;
-        }
-        let pipe = match offer.receive(URI_LIST.into()) {
+        };
+        let pipe = match offer.receive(dropped.mime.into()) {
             Ok(pipe) => pipe,
             Err(e) => {
                 eprintln!("dnd error {e}");
@@ -195,19 +228,26 @@ impl DataDeviceHandler for State {
         };
         let reader = offer.clone();
         let mut bytes = Vec::new();
+        let mut dropped = Some(dropped);
         let inserted = self
             .dnd()
             .loop_handle
-            .insert_source(pipe, move |(), file, _| {
+            .insert_source(pipe, move |(), file, state| {
                 let mut buf = [0; 4096];
                 match (&**file).read(&mut buf) {
                     Ok(0) => {
-                        let text = String::from_utf8_lossy(&bytes);
-                        for uri in uri_list(&text) {
-                            println!("dnd uri={uri}");
+                        let Some(dropped) = dropped.take() else {
+                            return PostAction::Remove;
+                        };
+                        let mime = dropped.mime;
+                        match state.dnd().core.received(dropped, &bytes) {
+                            Some(event) => {
+                                state.dnd_event(event);
+                                reader.finish();
+                                println!("dnd finished");
+                            }
+                            None => eprintln!("dnd error undecodable mime={mime}"),
                         }
-                        println!("dnd finished");
-                        reader.finish();
                         reader.destroy();
                         PostAction::Remove
                     }
@@ -248,9 +288,7 @@ impl DataOfferHandler for State {
         _: &mut DragOffer,
         action: DndAction,
     ) {
-        let dnd = self.dnd();
-        if dnd.action != Some(action) {
-            dnd.action = Some(action);
+        if self.dnd().core.selected_action(action) {
             println!("dnd action={}", actions(action));
         }
     }
@@ -498,14 +536,18 @@ impl Dnd {
             return;
         };
         // The actions are set only here: `DragSource::set_actions` sends the request twice.
-        let source = self
-            .manager
-            .create_drag_and_drop_source(qh, [URI_LIST], DndAction::Copy);
+        let source = self.manager.create_drag_and_drop_source(
+            qh,
+            self.core.registry().mimes(),
+            DndAction::Copy,
+        );
         // The origin must be the pressed surface: it holds the implicit grab.
         source.start_drag(device, &press.surface, None, press.serial);
         println!("dnd source start uri={}", press.uri);
-        self.source = Some((source, press.uri));
-        self.source_action = None;
+        let transfer = Transfer {
+            uris: vec![press.uri],
+        };
+        self.source = Some((source, transfer));
     }
 }
 
@@ -527,12 +569,16 @@ impl DataSourceHandler for State {
         mime: String,
         mut fd: WritePipe,
     ) {
-        let Some((_, uri)) = &self.dnd().source else {
+        let dnd = self.dnd();
+        let Some((_, transfer)) = &dnd.source else {
             return;
         };
-        // shortcut: blocking write, move to a calloop source when M3 sends many URIs
-        if let Err(e) = fd.write_all(format!("{uri}\r\n").as_bytes()) {
-            eprintln!("dnd source error {e}");
+        // An unknown MIME writes nothing and closes the pipe.
+        if let Some(format) = dnd.core.registry().get(&mime) {
+            // shortcut: blocking write, move to a calloop source when M3 sends many URIs
+            if let Err(e) = fd.write_all(&format.encode(transfer)) {
+                eprintln!("dnd source error {e}");
+            }
         }
         drop(fd);
         println!("dnd source send mime={mime}");
@@ -548,16 +594,23 @@ impl DataSourceHandler for State {
         {
             println!("dnd source cancelled");
             dnd.source = None;
+            let event = dnd.core.source_cancelled();
+            self.dnd_event(event);
         }
     }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
         println!("dnd source dropped");
+        let event = self.dnd().core.source_dropped();
+        self.dnd_event(event);
     }
 
     fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
         println!("dnd source finished");
-        self.dnd().source = None;
+        let dnd = self.dnd();
+        dnd.source = None;
+        let event = dnd.core.source_finished();
+        self.dnd_event(event);
     }
 
     fn action(
@@ -567,9 +620,7 @@ impl DataSourceHandler for State {
         _: &WlDataSource,
         action: DndAction,
     ) {
-        let dnd = self.dnd();
-        if dnd.source_action != Some(action) {
-            dnd.source_action = Some(action);
+        if self.dnd().core.source_action(action) {
             println!("dnd source action={}", actions(action));
         }
     }
@@ -578,40 +629,6 @@ impl DataSourceHandler for State {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn uri_list_crlf_lines() {
-        assert_eq!(
-            uri_list("file:///a\r\nfile:///b%20c\r\n"),
-            ["file:///a", "file:///b%20c"]
-        );
-    }
-
-    #[test]
-    fn uri_list_lf_lines() {
-        assert_eq!(
-            uri_list("file:///a\nfile:///b\n"),
-            ["file:///a", "file:///b"]
-        );
-    }
-
-    #[test]
-    fn uri_list_skips_comment_lines() {
-        assert_eq!(uri_list("# comment\r\nfile:///a\r\n"), ["file:///a"]);
-    }
-
-    #[test]
-    fn uri_list_without_final_line_end() {
-        assert_eq!(
-            uri_list("file:///a\r\nfile:///b"),
-            ["file:///a", "file:///b"]
-        );
-    }
-
-    #[test]
-    fn uri_list_empty_input() {
-        assert!(uri_list("").is_empty());
-    }
 
     #[test]
     fn actions_copy_move() {

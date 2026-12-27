@@ -67,23 +67,27 @@ DndEvent stream                     # the hooks
 The dnd core emits typed events. Handlers subscribe to them. The core does no file operations itself.
 
 ```rust
+// crates/desktop/src/dnd/machine.rs; DndAction is SCTK's wl_data_device_manager::DndAction.
 pub enum DndEvent {
     // Incoming drag (another app is the source)
-    Enter { formats: Vec<FormatId>, actions: Actions, pos: Point },
-    Motion { pos: Point },
-    Leave,
-    Drop { transfer: Transfer, action: Action, pos: Point },
+    Enter { formats: Vec<&'static str>, actions: DndAction, pos: (i32, i32) }, // formats empty: rejected
+    // Motion { pos: (i32, i32) },       // from M3c (folder highlight)
+    Leave,                               // a leave without a drop
+    Drop { transfer: Transfer, action: DndAction, pos: (i32, i32) },
     // Outgoing drag (the desktop is the source)
-    SourceDropped { action: Action },
-    SourceFinished { action: Action },   // move finished: refresh, do not delete
+    SourceDropped { action: DndAction },
+    SourceFinished { action: DndAction },   // move finished: refresh, do not delete
     SourceCancelled,
 }
 
+// crates/fileops/src/transfer.rs
 pub struct Transfer {
-    pub uris: Vec<Url>,
-    pub intent: Option<Intent>,          // copy or cut, when the format carries it
+    pub uris: Vec<String>,               // raw URIs, no percent-decoding
+    // pub intent: Option<Intent>,       // from M4: copy or cut, when the format carries it
 }
 ```
+
+Positions are surface coordinates rounded to `i32`. The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`).
 
 The desktop handler decides what to do: copy or move into the desktop folder, into a folder icon, or start a `.desktop` launcher with the files.
 
@@ -99,7 +103,7 @@ pub trait TransferFormat {
 }
 ```
 
-- A registry holds the formats in priority order. For an incoming offer, the core uses the first format that the offer contains. For an outgoing drag, the core offers all formats in the registry.
+- A registry (`fileops::Registry`) holds the formats in priority order (`Registry::default()`: `[UriList]`). For an incoming offer, the core uses the first format that the offer contains. For an outgoing drag, the core offers all formats in the registry.
 - The same formats also serve the clipboard (copy, cut, paste).
 - A "file manager adapter" is a named group of formats in the registry. It is not selected by application.
 
@@ -226,10 +230,11 @@ Start with two crates. Split more only when the file manager work starts.
 crates/
   desktop/          layer-shell app
     platform/       registry scan, Capabilities, Compositor detection, Quirks
-    dnd/            dnd core state machine, DndEvent
+    dnd.rs          Wayland glue (seat, pointers, data device) and the desktop handler
+    dnd/machine.rs  dnd core state machine, DndEvent
     ...             surfaces, drawing, input, handlers
   fileops/          shared with the future file manager
-    transfer/       TransferFormat trait, format registry, formats
+    transfer.rs     Transfer, TransferFormat trait, Registry, UriList (a transfer/ folder from M4)
     ...             copy, move, trash, rename, MIME lookup, app launch, icon lookup
 ```
 

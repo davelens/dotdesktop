@@ -4,7 +4,7 @@
 
 - Rust 1.100.1, pinned in `rust-toolchain.toml` (installed through mise).
 - The build needs `libxkbcommon` with its pkg-config file (SCTK feature `xkbcommon`): Arch `libxkbcommon`, Void `libxkbcommon-devel`.
-- Cargo workspace: `crates/desktop` (the layer-shell app) and `crates/fileops` (desktop folder, listing, inotify watch, `file_uri`, MIME lookup, icon theme lookup, default application lookup (`mimeapps.list`) `Exec` expansion with the app launch command, and rename in one folder without overwrite (`renameat2` `RENAME_NOREPLACE`); shared with a future file manager). Split more only when the file manager work starts.
+- Cargo workspace: `crates/desktop` (the layer-shell app) and `crates/fileops` (desktop folder, listing, inotify watch, `file_uri`, MIME lookup, icon theme lookup, default application lookup (`mimeapps.list`) `Exec` expansion with the app launch command, rename in one folder without overwrite (`renameat2` `RENAME_NOREPLACE`), and the transfer formats (`Transfer`, `TransferFormat`, `UriList`, `Registry`); shared with a future file manager). Split more only when the file manager work starts.
 
 ## Full check
 

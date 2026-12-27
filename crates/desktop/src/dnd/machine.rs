@@ -1,0 +1,269 @@
+//! The dnd core of RUST.md "Layers": raw data-device input in, `DndEvent`s out. It holds the
+//! format registry and the drag state, and touches no Wayland object and no file.
+
+use fileops::{Registry, Transfer};
+use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
+
+#[derive(Debug, PartialEq)]
+pub enum DndEvent {
+    /// `formats`: the known formats of the offer, empty for a rejected offer.
+    Enter {
+        formats: Vec<&'static str>,
+        actions: DndAction,
+        pos: (i32, i32),
+    },
+    /// A leave without a drop.
+    Leave,
+    Drop {
+        transfer: Transfer,
+        action: DndAction,
+        pos: (i32, i32),
+    },
+    SourceDropped {
+        action: DndAction,
+    },
+    SourceFinished {
+        action: DndAction,
+    },
+    SourceCancelled,
+}
+
+/// An accepted drop whose data is still being read; it moves into the pipe reader, so a new drag
+/// that enters during a slow read cannot mix with it.
+#[derive(Debug)]
+pub struct Dropped {
+    pub mime: &'static str,
+    action: DndAction,
+    pos: (i32, i32),
+}
+
+/// No position until M3c's `Motion` needs it: `drop` gets its own.
+struct Incoming {
+    format: Option<&'static str>,
+    action: DndAction,
+}
+
+pub struct Core {
+    registry: Registry,
+    incoming: Option<Incoming>,
+    source_action: DndAction,
+}
+
+impl Core {
+    pub fn new(registry: Registry) -> Core {
+        Core {
+            registry,
+            incoming: None,
+            source_action: DndAction::empty(),
+        }
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// The format to accept (`None`: reject) and the `Enter` event.
+    pub fn enter(
+        &mut self,
+        mimes: &[String],
+        source_actions: DndAction,
+        pos: (i32, i32),
+    ) -> (Option<&'static str>, DndEvent) {
+        let formats = self.registry.known(mimes);
+        let format = formats.first().copied();
+        self.incoming = Some(Incoming {
+            format,
+            action: DndAction::empty(),
+        });
+        let event = DndEvent::Enter {
+            formats,
+            actions: source_actions,
+            pos,
+        };
+        (format, event)
+    }
+
+    /// `true` only when there is an incoming drag and the action changed.
+    pub fn selected_action(&mut self, action: DndAction) -> bool {
+        match &mut self.incoming {
+            Some(incoming) if incoming.action != action => {
+                incoming.action = action;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn leave(&mut self) -> Option<DndEvent> {
+        self.incoming.take().map(|_| DndEvent::Leave)
+    }
+
+    pub fn drop(&mut self, pos: (i32, i32)) -> Option<Dropped> {
+        let incoming = self.incoming.take()?;
+        Some(Dropped {
+            mime: incoming.format?,
+            action: incoming.action,
+            pos,
+        })
+    }
+
+    pub fn received(&self, dropped: Dropped, bytes: &[u8]) -> Option<DndEvent> {
+        Some(DndEvent::Drop {
+            transfer: self.registry.get(dropped.mime)?.decode(bytes)?,
+            action: dropped.action,
+            pos: dropped.pos,
+        })
+    }
+
+    /// `true` when the action changed.
+    pub fn source_action(&mut self, action: DndAction) -> bool {
+        let changed = self.source_action != action;
+        self.source_action = action;
+        changed
+    }
+
+    pub fn source_dropped(&self) -> DndEvent {
+        DndEvent::SourceDropped {
+            action: self.source_action,
+        }
+    }
+
+    pub fn source_finished(&mut self) -> DndEvent {
+        let action = std::mem::replace(&mut self.source_action, DndAction::empty());
+        DndEvent::SourceFinished { action }
+    }
+
+    pub fn source_cancelled(&mut self) -> DndEvent {
+        self.source_action = DndAction::empty();
+        DndEvent::SourceCancelled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mimes(m: &[&str]) -> Vec<String> {
+        m.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn core() -> Core {
+        Core::new(Registry::default())
+    }
+
+    const NAUTILUS: &[&str] = &[
+        "application/x-gtk-local-dnd",
+        "text/plain;charset=utf-8",
+        "text/uri-list",
+    ];
+
+    #[test]
+    fn enter_accepts_known_format() {
+        let all = DndAction::Copy | DndAction::Move | DndAction::Ask;
+        assert_eq!(
+            core().enter(&mimes(NAUTILUS), all, (10, 20)),
+            (
+                Some("text/uri-list"),
+                DndEvent::Enter {
+                    formats: vec!["text/uri-list"],
+                    actions: all,
+                    pos: (10, 20)
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn enter_rejects_unknown_formats() {
+        assert_eq!(
+            core().enter(&mimes(&["text/plain"]), DndAction::Copy, (1, 2)),
+            (
+                None,
+                DndEvent::Enter {
+                    formats: vec![],
+                    actions: DndAction::Copy,
+                    pos: (1, 2)
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn drop_decodes_accepted_format() {
+        let mut c = core();
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        c.selected_action(DndAction::Copy);
+        let dropped = c.drop((640, 360)).unwrap();
+        assert_eq!(c.leave(), None);
+        assert_eq!(
+            c.received(dropped, b"file:///a\r\nfile:///b\r\n"),
+            Some(DndEvent::Drop {
+                transfer: Transfer {
+                    uris: vec!["file:///a".into(), "file:///b".into()]
+                },
+                action: DndAction::Copy,
+                pos: (640, 360)
+            })
+        );
+    }
+
+    #[test]
+    fn leave_without_drop() {
+        let mut c = core();
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        assert_eq!(c.leave(), Some(DndEvent::Leave));
+        assert_eq!(c.leave(), None);
+    }
+
+    #[test]
+    fn drop_without_accepted_format() {
+        let mut c = core();
+        assert!(c.drop((0, 0)).is_none());
+        c.enter(&mimes(&["text/plain"]), DndAction::Copy, (10, 20));
+        assert!(c.drop((0, 0)).is_none());
+    }
+
+    #[test]
+    fn received_undecodable_body() {
+        let mut c = core();
+        for body in [&b"# only\r\n"[..], b"\xff"] {
+            c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+            let dropped = c.drop((0, 0)).unwrap();
+            assert_eq!(c.received(dropped, body), None);
+        }
+    }
+
+    #[test]
+    fn selected_action_changes_only() {
+        let mut c = core();
+        assert!(!c.selected_action(DndAction::Copy));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        assert!(c.selected_action(DndAction::Copy));
+        assert!(!c.selected_action(DndAction::Copy));
+        assert!(c.selected_action(DndAction::Move));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        assert!(c.selected_action(DndAction::Move));
+    }
+
+    #[test]
+    fn source_events() {
+        let mut c = core();
+        assert!(c.source_action(DndAction::Copy));
+        assert!(!c.source_action(DndAction::Copy));
+        assert_eq!(
+            c.source_dropped(),
+            DndEvent::SourceDropped {
+                action: DndAction::Copy
+            }
+        );
+        assert_eq!(
+            c.source_finished(),
+            DndEvent::SourceFinished {
+                action: DndAction::Copy
+            }
+        );
+        assert!(c.source_action(DndAction::Copy));
+        assert_eq!(c.source_cancelled(), DndEvent::SourceCancelled);
+        assert!(c.source_action(DndAction::Copy));
+    }
+}

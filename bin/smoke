@@ -73,6 +73,20 @@ expect_after() {
   done
 }
 
+# expect_dnd <n> <line>...: the '^dnd ' lines of the run log after line <n> are exactly the
+# given lines, in order.
+expect_dnd() {
+  local n=$1
+  shift
+  mapfile -t actual < <(tail -n +$((n + 1)) "$tmp/run.log" | grep -E '^dnd ')
+  [[ ${#actual[@]} -eq $# ]] || fail "dnd lines after line $n: $(printf '%s|' "${actual[@]}")"
+  local i=0 want
+  for want in "$@"; do
+    [[ ${actual[$i]} == "$want" ]] || fail "dnd line '${actual[$i]}' is not '$want'"
+    i=$((i + 1))
+  done
+}
+
 # pixel <x> <y> <want>: the headless output shows rgb <want> at (x, y) within 20 tries.
 pixel() {
   local x=$1 y=$2 want=$3 rgb= try
@@ -401,6 +415,7 @@ pixels 104 30 $highlight 104 140 000000
 echo "smoke: band click ok"
 
 # Accepted drop: the URIs point into $tmp and are only logged, never opened.
+mark=$(wc -l <"$tmp/run.log")
 status=0
 timeout 10 "$client" 640 360 "file://$tmp/drop%20one.txt" "file://$tmp/two.txt" \
   >"$tmp/client1.log" 2>&1 || status=$?
@@ -415,8 +430,20 @@ for line in \
   "dnd uri=file://$tmp/two.txt"; do
   grep -qxF "$line" "$tmp/run.log" || fail "accepted drop: log lacks '$line'"
 done
+after "$mark" '^dnd finished$' || fail "accepted drop: no 'dnd finished' after line $mark"
+expect_dnd "$mark" \
+  "dnd enter mimes=text/uri-list,text/plain;charset=utf-8 source_actions=copy,move" \
+  "dnd event enter formats=text/uri-list source_actions=copy,move x=640 y=360" \
+  "dnd action=copy" \
+  "dnd drop x=640 y=360" \
+  "dnd event drop action=copy x=640 y=360 uris=2" \
+  "dnd uri=file://$tmp/drop%20one.txt" \
+  "dnd uri=file://$tmp/two.txt" \
+  "dnd finished"
+echo "smoke: dnd drop events ok"
 
 # Rejected drop: no text/uri-list on offer.
+mark=$(wc -l <"$tmp/run.log")
 status=0
 timeout 10 "$client" --mime text/plain 640 360 "file://$tmp/three.txt" \
   >"$tmp/client2.log" 2>&1 || status=$?
@@ -426,8 +453,17 @@ for line in "dnd enter mimes=text/plain source_actions=copy,move" "dnd reject"; 
   grep -qxF "$line" "$tmp/run.log" || fail "rejected drop: log lacks '$line'"
 done
 ! grep -qxF "dnd uri=file://$tmp/three.txt" "$tmp/run.log" || fail "rejected drop: URI was read"
+after "$mark" '^dnd event leave$' || fail "rejected drop: no 'dnd event leave'"
+expect_dnd "$mark" \
+  "dnd enter mimes=text/plain source_actions=copy,move" \
+  "dnd reject" \
+  "dnd event enter formats=none source_actions=copy,move x=640 y=360" \
+  "dnd leave" \
+  "dnd event leave"
+echo "smoke: dnd reject events ok"
 
 # Outgoing drag: from icon file.txt at (32, 244)-(96, 308) to the client surface.
+mark=$(wc -l <"$tmp/run.log")
 status=0
 timeout 10 "$client" --receive 64 276 >"$tmp/client3.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "outgoing drag: client exit $status"
@@ -452,6 +488,17 @@ for line in \
   grep -qxF "$line" "$tmp/run.log" || fail "outgoing drag: log lacks '$line'"
 done
 ! grep -qxF "dnd source cancelled" "$tmp/run.log" || fail "outgoing drag: source cancelled"
+after "$mark" '^dnd event source-finished action=copy$' ||
+  fail "outgoing drag: no 'dnd event source-finished action=copy'"
+expect_dnd "$mark" \
+  "dnd source start uri=$icon_uri" \
+  "dnd source action=copy" \
+  "dnd source dropped" \
+  "dnd event source-dropped action=copy" \
+  "dnd source send mime=text/uri-list" \
+  "dnd source finished" \
+  "dnd event source-finished action=copy"
+echo "smoke: dnd source events ok"
 sed 's/^/smoke: client: /' "$tmp/client3.log"
 
 # Label drag: from the icon file.txt label at (16, 312) starts the drag of its icon.
