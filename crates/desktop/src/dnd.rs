@@ -3,7 +3,10 @@
 //! `DndEvent`s, and `State::dnd_event` the desktop handler (`Drop` events go to `drop.rs`, which
 //! copies or moves into the folder icon under the drop or the desktop folder). `Motion` and
 //! accepted `Enter` events highlight the folder icon under the pointer (`drop.rs`). Positions are
-//! layer-surface coordinates. A motion past the drag threshold drags the URI of an icon out; a double-click on an icon opens its entry. Every left press
+//! layer-surface coordinates. A motion past the drag threshold drags the URIs of the selected
+//! icons (else the pressed one) out, with the pressed icon's raster as the drag icon and the
+//! actions `copy` and `move`; the data goes out through a non-blocking calloop source. A
+//! double-click on an icon opens its entry. Every left press
 //! first updates the selection (`State::press_select`); a left drag on the empty desktop is the
 //! rubber band (`select::Band`); a left press with Ctrl on an icon toggles it, with no drag or
 //! double-click. The seat's keyboards (`keys.rs`) live here with the pointers.
@@ -11,6 +14,8 @@
 mod machine;
 
 use std::io::{ErrorKind, Read, Write};
+
+use rustix::fs::{OFlags, fcntl_setfl};
 
 use calloop::{LoopHandle, PostAction};
 use fileops::{Registry, Transfer};
@@ -25,7 +30,7 @@ use smithay_client_toolkit::{
         Connection, Proxy, QueueHandle,
         globals::{BindError, GlobalList},
         protocol::{
-            wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
+            wl_buffer::WlBuffer, wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
             wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_pointer::WlPointer,
             wl_seat::WlSeat, wl_surface::WlSurface,
         },
@@ -50,8 +55,9 @@ pub struct Dnd {
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
     core: Core,
-    /// The outgoing drag and its data; dropping it destroys the `wl_data_source`.
-    source: Option<(DragSource, Transfer)>,
+    /// The outgoing drag, its data and its drag icon surface; dropping the `DragSource` destroys
+    /// the `wl_data_source`.
+    source: Option<(DragSource, Transfer, Option<WlSurface>)>,
     /// The left press that a motion past the threshold turns into a drag.
     press: Option<Press>,
     /// The left press on the empty desktop: a motion past the threshold starts the rubber band.
@@ -560,7 +566,24 @@ impl PointerHandler for State {
                         continue;
                     };
                     dnd.last_press = None;
-                    dnd.start_drag(qh, pointer, press);
+                    let uris = drag_uris(
+                        self.icons.iter().map(|i| (i.uri.as_str(), i.selected())),
+                        &press.uri,
+                    );
+                    let icon = self
+                        .icons
+                        .iter()
+                        .find(|i| {
+                            i.surface == press.surface || i.label.as_ref() == Some(&press.surface)
+                        })
+                        .map(|i| {
+                            let (x, y) = press.position;
+                            let (x, y) = self.layer_pos(&press.surface, x, y);
+                            let hotspot = (x - i.position.0, y - i.position.1);
+                            let surface = self.compositor_state.create_surface(qh);
+                            (surface, i.buffer.clone(), hotspot)
+                        });
+                    self.dnd().start_drag(qh, pointer, press, uris, icon);
                 }
                 _ => {}
             }
@@ -568,32 +591,101 @@ impl PointerHandler for State {
     }
 }
 
+/// The URIs a drag from `pressed` carries: `icons` is `(uri, selected)` in icon order. The selected
+/// ones when `pressed` is one of them, else only `pressed` (a watch sync removed it).
+pub fn drag_uris<'a>(
+    icons: impl IntoIterator<Item = (&'a str, bool)>,
+    pressed: &str,
+) -> Vec<String> {
+    let selected: Vec<&str> = icons
+        .into_iter()
+        .filter(|(_, selected)| *selected)
+        .map(|(uri, _)| uri)
+        .collect();
+    if selected.contains(&pressed) {
+        selected.into_iter().map(String::from).collect()
+    } else {
+        vec![pressed.to_string()]
+    }
+}
+
 impl Dnd {
-    fn start_drag(&mut self, qh: &QueueHandle<State>, pointer: &WlPointer, press: Press) {
-        if self.source.is_some() {
-            return;
-        }
-        let Some(device) = self
+    /// `icon` is the drag icon surface, its buffer and the hotspot within it.
+    fn start_drag(
+        &mut self,
+        qh: &QueueHandle<State>,
+        pointer: &WlPointer,
+        press: Press,
+        uris: Vec<String>,
+        icon: Option<(WlSurface, WlBuffer, (i32, i32))>,
+    ) {
+        let device = self
             .devices
             .iter()
-            .find(|d| Some(d.data().seat()) == pointer_seat(pointer))
-        else {
+            .find(|d| Some(d.data().seat()) == pointer_seat(pointer));
+        let Some(device) = device.filter(|_| self.source.is_none()) else {
+            if let Some((surface, _, _)) = icon {
+                surface.destroy();
+            }
             return;
         };
         // The actions are set only here: `DragSource::set_actions` sends the request twice.
         let source = self.manager.create_drag_and_drop_source(
             qh,
             self.core.registry().mimes(),
-            DndAction::Copy,
+            DndAction::Copy | DndAction::Move,
         );
         // The origin must be the pressed surface: it holds the implicit grab.
-        source.start_drag(device, &press.surface, None, press.serial);
-        println!("dnd source start uri={}", press.uri);
-        let transfer = Transfer {
-            uris: vec![press.uri],
-        };
-        self.source = Some((source, transfer));
+        source.start_drag(
+            device,
+            &press.surface,
+            icon.as_ref().map(|(surface, _, _)| surface),
+            press.serial,
+        );
+        let surface = icon.map(|(surface, buffer, (hx, hy))| {
+            // The icon's top-left corner sits at the hotspot: shift it to keep the grab point.
+            if surface.version() >= 5 {
+                surface.offset(-hx, -hy);
+                surface.attach(Some(&buffer), 0, 0);
+            } else {
+                // A non-zero attach offset is a protocol error from version 5.
+                surface.attach(Some(&buffer), -hx, -hy);
+            }
+            surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            surface.commit();
+            println!("dnd source start uris={} icon={hx},{hy}", uris.len());
+            surface
+        });
+        if surface.is_none() {
+            println!("dnd source start uris={} icon=none", uris.len());
+        }
+        for uri in &uris {
+            println!("dnd source uri={uri}");
+        }
+        self.source = Some((source, Transfer { uris }, surface));
     }
+
+    /// Ends the outgoing drag: destroys its source and drag icon surface.
+    fn end_source(&mut self) {
+        if let Some((_, _, Some(surface))) = self.source.take() {
+            surface.destroy();
+        }
+    }
+}
+
+/// Writes `bytes[*written..]` to `out`: `Ok(true)` when all are written, `Ok(false)` when the write
+/// would block.
+fn write_some(mut out: impl Write, bytes: &[u8], written: &mut usize) -> std::io::Result<bool> {
+    while *written < bytes.len() {
+        match out.write(&bytes[*written..]) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => *written += n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
 }
 
 impl DataSourceHandler for State {
@@ -612,21 +704,37 @@ impl DataSourceHandler for State {
         _: &QueueHandle<Self>,
         _: &WlDataSource,
         mime: String,
-        mut fd: WritePipe,
+        fd: WritePipe,
     ) {
         let dnd = self.dnd();
-        let Some((_, transfer)) = &dnd.source else {
+        let Some((_, transfer, _)) = &dnd.source else {
             return;
         };
-        // An unknown MIME writes nothing and closes the pipe.
-        if let Some(format) = dnd.core.registry().get(&mime) {
-            // shortcut: blocking write, move to a calloop source when M3 sends many URIs
-            if let Err(e) = fd.write_all(&format.encode(transfer)) {
-                eprintln!("dnd source error {e}");
-            }
-        }
-        drop(fd);
         println!("dnd source send mime={mime}");
+        // An unknown MIME writes nothing and closes the pipe.
+        let Some(format) = dnd.core.registry().get(&mime) else {
+            return;
+        };
+        let bytes = format.encode(transfer);
+        if let Err(e) = fcntl_setfl(&fd, OFlags::NONBLOCK) {
+            eprintln!("dnd source error {e}");
+            return;
+        }
+        // The closure owns `bytes`: the write may outlive the source.
+        let mut written = 0;
+        let inserted = dnd.loop_handle.insert_source(fd, move |(), file, _| {
+            match write_some(&**file, &bytes, &mut written) {
+                Ok(true) => PostAction::Remove,
+                Ok(false) => PostAction::Continue,
+                Err(e) => {
+                    eprintln!("dnd source error {e}");
+                    PostAction::Remove
+                }
+            }
+        });
+        if let Err(e) = inserted {
+            eprintln!("dnd source error {}", e.error);
+        }
     }
 
     fn cancelled(&mut self, _: &Connection, qh: &QueueHandle<Self>, source: &WlDataSource) {
@@ -635,10 +743,10 @@ impl DataSourceHandler for State {
         if dnd
             .source
             .as_ref()
-            .is_some_and(|(s, _)| s.inner() == source)
+            .is_some_and(|(s, _, _)| s.inner() == source)
         {
             println!("dnd source cancelled");
-            dnd.source = None;
+            dnd.end_source();
             let event = dnd.core.source_cancelled();
             self.dnd_event(event, qh);
         }
@@ -653,7 +761,7 @@ impl DataSourceHandler for State {
     fn dnd_finished(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &WlDataSource) {
         println!("dnd source finished");
         let dnd = self.dnd();
-        dnd.source = None;
+        dnd.end_source();
         let event = dnd.core.source_finished();
         self.dnd_event(event, qh);
     }
@@ -698,6 +806,40 @@ mod tests {
         assert!(!is_double_click(None, &"a", 1100));
         assert!(!is_double_click(Some(("a", 1000)), &"a", 999));
         assert!(is_double_click(Some(("a", u32::MAX - 100)), &"a", 100));
+    }
+
+    #[test]
+    fn drag_uris_selection_or_pressed() {
+        let icons = [("a", true), ("b", false), ("c", true)];
+        assert_eq!(drag_uris(icons, "c"), ["a", "c"]);
+        assert_eq!(drag_uris(icons, "b"), ["b"]);
+        assert_eq!(drag_uris([], "x"), ["x"]);
+        assert_eq!(drag_uris([("a", true)], "a"), ["a"]);
+    }
+
+    #[test]
+    fn write_some_nonblocking_pipe() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        fcntl_setfl(&writer, OFlags::NONBLOCK).unwrap();
+        let bytes: Vec<u8> = (0..1 << 20).map(|i| (i % 251) as u8).collect();
+        let mut written = 0;
+        assert!(!write_some(&writer, &bytes, &mut written).unwrap());
+        assert!(0 < written && written < bytes.len());
+        let read = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            reader.read_to_end(&mut out).unwrap();
+            out
+        });
+        while !write_some(&writer, &bytes, &mut written).unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(writer);
+        assert!(read.join().unwrap() == bytes);
+
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let e = write_some(&writer, b"x", &mut 0).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::BrokenPipe);
     }
 
     #[test]

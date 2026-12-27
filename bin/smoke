@@ -16,10 +16,11 @@ fm1_pid=
 bus_pid=
 band_pid=
 drop_pid=
+drag_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $band_pid $drop_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
+  for pid in $band_pid $drop_pid $drag_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -417,16 +418,28 @@ sed 's/^/smoke: run: /' <<<"$sel"
 pixels 104 30 $highlight 104 140 $highlight
 echo "smoke: band select ok"
 
-# Drag from Folder's icon while b.txt and Folder are selected: the selection stays.
+# Drag from Folder's icon while b.txt and Folder are selected: the selection stays, and the drag
+# carries both URIs in icon order.
 mark=$(wc -l <"$tmp/run.log")
 status=0
 timeout 10 "$client" --receive 64 166 >"$tmp/client-band3.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "band keep on drag: client exit $status"
-for line in "client uri=$folder_sel_uri" "client received"; do
-  grep -qxF "$line" "$tmp/client-band3.log" || fail "band keep on drag: client lacks '$line'"
-done
-after "$mark" '^dnd source finished$' || fail "band keep on drag: no 'dnd source finished'"
-after "$mark" "^dnd source start uri=$folder_sel_uri\$" || fail "band keep on drag: no 'dnd source start'"
+uris=$(grep '^client uri=' "$tmp/client-band3.log" || true)
+[[ $uris == "client uri=$b_uri"$'\n'"client uri=$folder_sel_uri" ]] ||
+  fail "band keep on drag: client uris: $uris"
+grep -qxF "client received" "$tmp/client-band3.log" || fail "band keep on drag: client lacks 'client received'"
+after "$mark" '^dnd event source-finished action=copy$' ||
+  fail "band keep on drag: no 'dnd event source-finished action=copy'"
+expect_dnd "$mark" \
+  "dnd source start uris=2 icon=32,32" \
+  "dnd source uri=$b_uri" \
+  "dnd source uri=$folder_sel_uri" \
+  "dnd source action=copy" \
+  "dnd source dropped" \
+  "dnd event source-dropped action=copy" \
+  "dnd source send mime=text/uri-list" \
+  "dnd source finished" \
+  "dnd event source-finished action=copy"
 sel=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -E '^(select |unselect |selected=|band )' || true)
 [[ -z $sel ]] || fail "band keep on drag: selection lines: $sel"
 pixels 104 30 $highlight 104 140 $highlight
@@ -496,7 +509,7 @@ status=0
 timeout 10 "$client" --receive 64 276 >"$tmp/client3.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "outgoing drag: client exit $status"
 for line in \
-  "client enter mimes=text/uri-list source_actions=copy" \
+  "client enter mimes=text/uri-list source_actions=copy,move" \
   "client uri=$icon_uri" \
   "client received"; do
   grep -qxF "$line" "$tmp/client3.log" || fail "outgoing drag: client lacks '$line'"
@@ -508,7 +521,8 @@ for _ in $(seq 100); do
 done
 [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 2 ]] || fail "outgoing drag: no 'dnd source finished'"
 for line in \
-  "dnd source start uri=$icon_uri" \
+  "dnd source start uris=1 icon=32,32" \
+  "dnd source uri=$icon_uri" \
   "dnd source send mime=text/uri-list" \
   "dnd source action=copy" \
   "dnd source dropped" \
@@ -519,7 +533,8 @@ done
 after "$mark" '^dnd event source-finished action=copy$' ||
   fail "outgoing drag: no 'dnd event source-finished action=copy'"
 expect_dnd "$mark" \
-  "dnd source start uri=$icon_uri" \
+  "dnd source start uris=1 icon=32,32" \
+  "dnd source uri=$icon_uri" \
   "dnd source action=copy" \
   "dnd source dropped" \
   "dnd event source-dropped action=copy" \
@@ -535,7 +550,7 @@ if [[ $labels -gt 0 ]]; then
   timeout 10 "$client" --receive 64 320 >"$tmp/client4.log" 2>&1 || status=$?
   [[ $status -eq 0 ]] || fail "label drag: client exit $status"
   for line in \
-    "client enter mimes=text/uri-list source_actions=copy" \
+    "client enter mimes=text/uri-list source_actions=copy,move" \
     "client uri=$icon_uri" \
     "client received"; do
     grep -qxF "$line" "$tmp/client4.log" || fail "label drag: client lacks '$line'"
@@ -544,12 +559,45 @@ if [[ $labels -gt 0 ]]; then
     [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -ge 3 ]] && break
     sleep 0.1
   done
-  [[ $(grep -cxF "dnd source start uri=$icon_uri" "$tmp/run.log") -eq 2 ]] || fail "label drag: not two 'dnd source start'"
+  [[ $(grep -cxF "dnd source uri=$icon_uri" "$tmp/run.log") -eq 2 ]] || fail "label drag: not two 'dnd source uri'"
+  grep -qxF "dnd source start uris=1 icon=32,76" "$tmp/run.log" || fail "label drag: no 'dnd source start uris=1 icon=32,76'"
   [[ $(grep -cxF "dnd source finished" "$tmp/run.log") -eq 3 ]] || fail "label drag: not three 'dnd source finished'"
   ! grep -qxF "dnd source cancelled" "$tmp/run.log" || fail "label drag: source cancelled"
   sed 's/^/smoke: client: /' "$tmp/client4.log"
 fi
 grep '^dnd ' "$tmp/run.log" | sed 's/^/smoke: run: /'
+
+# Source move: the target sets move and holds 3 s over its surface; the drag icon (the
+# text-x-generic raster at (0, 0)-(64, 64), hotspot 32,32 on the pointer at (32, 32)) shows above
+# it. The target moves nothing, and the desktop deletes nothing after a move.
+mark=$(wc -l <"$tmp/run.log")
+timeout 10 "$client" --receive --move --hold 3000 64 276 >"$tmp/client-move.log" 2>&1 &
+drag_pid=$!
+wait_for "$tmp/client-move.log" '^client enter mimes=text/uri-list source_actions=copy,move$' ||
+  fail "source move: no 'client enter'"
+pixels 8 8 26a269
+status=0
+wait "$drag_pid" || status=$?
+drag_pid=
+[[ $status -eq 0 ]] || fail "source move: client exit $status"
+for line in "client uri=$icon_uri" "client received"; do
+  grep -qxF "$line" "$tmp/client-move.log" || fail "source move: client lacks '$line'"
+done
+after "$mark" '^dnd event source-finished action=move$' ||
+  fail "source move: no 'dnd event source-finished action=move'"
+expect_dnd "$mark" \
+  "dnd source start uris=1 icon=32,32" \
+  "dnd source uri=$icon_uri" \
+  "dnd source action=move" \
+  "dnd source dropped" \
+  "dnd event source-dropped action=move" \
+  "dnd source send mime=text/uri-list" \
+  "dnd source finished" \
+  "dnd event source-finished action=move"
+quiet_after "$mark" '^(remove |watch entries=|drop )'
+[[ -e "$tmp/desktop/icon file.txt" ]] || fail "source move: 'icon file.txt' is gone"
+pixels 8 8 000000
+echo "smoke: dnd source move ok"
 
 # Folder changes: the watch syncs the grid. Each touch, mv and rm acts only in $tmp/desktop.
 label_create=()

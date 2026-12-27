@@ -89,6 +89,8 @@ pub struct Transfer {
 
 Positions are layer-surface coordinates rounded to `i32`: `dnd.rs` adds the offset of the icon or label subsurface under the pointer (`State::layer_pos`). The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`). For a `Drop`, `drop.rs` copies (or, when the negotiated action contains `move`, moves) the `file://` entries without overwrite (`fileops::copy_into`, `move_into`), before `wl_data_offer.finish`: into the folder icon whose grid cell is under the drop, else into the desktop folder. During an accepted drag, `Enter` and `Motion` make `drop.rs` highlight the folder icon whose cell is under the pointer (a second highlight subsurface on the icon); each data-device `leave` removes it.
 
+An outgoing drag (a motion past the drag threshold after a press on an icon) carries the URIs of the selected icons in icon order when the pressed icon is selected, else only the pressed icon's URI, and offers the actions `copy` and `move`. The desktop deletes nothing after a `move`: the target moves the file, and the watch removes the icon. The source writes its data through a non-blocking calloop source (the `WritePipe` with `O_NONBLOCK`), so a slow or large read never blocks the event loop.
+
 The desktop handler decides what to do: copy or move into the desktop folder, into a folder icon, or start a `.desktop` launcher with the files.
 
 ### Adapters: transfer formats
@@ -195,7 +197,8 @@ The largest cost is screen buffers. One 3840×2160 ARGB buffer is 33 MB. Double 
    - The selection highlight is one `wl_subsurface` per selected icon, a child of the icon placed below it and covering its 96×110 cell, with an empty input region. All highlights share one 1×1 buffer (`wp_single_pixel_buffer_v1`, or a 1×1 shm buffer) that each highlight's `wp_viewport` scales; without `wp_viewporter` they share one 96×110 shm buffer (42 KB). Make it on select and destroy it on unselect (M2a).
 4. The selection rectangle during a rubber-band drag is one more subsurface. Destroy it after the drag.
    - The band rectangle is a child of the layer surface, made at the drag threshold (a new subsurface is the top-most sibling, so it is above the icons and their highlights), with an empty input region. It uses the shared 1×1 highlight buffer, scaled by its own `wp_viewport` to the band (at least 1×1). It is destroyed at the release. Without `wp_viewporter` there is no rectangle; the band still selects (M2b).
-5. The wallpaper stays in `swaybg` (or the wallpaper tool of the compositor). The compositor composites the layers.
+5. The drag icon of an outgoing drag is one `wl_surface` with the pressed icon's shared raster buffer (no new buffer), made at the drag start and destroyed after the drag (M3d).
+6. The wallpaper stays in `swaybg` (or the wallpaper tool of the compositor). The compositor composites the layers.
 
 Result: memory grows with the number of icons, not with the screen size.
 

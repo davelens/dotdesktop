@@ -4,8 +4,9 @@
 //! order, and holds `--hold` ms there before the release; with `--move` the source offers only
 //! `move`, else `copy,move`.
 //! Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
-//! Receive: `dnd_client --receive <x> <y>` drags from an output position to its own surface and
-//! reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
+//! Receive: `dnd_client --receive [--move] [--hold <ms>] <x> <y>` drags from an output position to
+//! its own surface, sets `move` (with `--move`) or `copy` as its action, holds `--hold` ms there
+//! before the release and reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
 //! Click: `dnd_client --click <x> <y> <gap_ms>` clicks twice at an output position, `gap_ms` apart.
 //! Exit: 0 after the clicks, 2 on a setup error.
 //! Band: `dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...` presses at the first point,
@@ -115,7 +116,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         eprintln!(
             "usage: dnd_client [--move] [--mime <type>] [--hold <ms>] [--via <x> <y>]... <x> <y> <uri>..."
         );
-        eprintln!("       dnd_client --receive <x> <y>");
+        eprintln!("       dnd_client --receive [--move] [--hold <ms>] <x> <y>");
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
         eprintln!(
@@ -215,7 +216,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 enum Mode {
     /// The source actions and the hold in milliseconds before the release.
     Send(DndAction, u64),
-    Receive,
+    /// The action the target sets and the hold in milliseconds before the release.
+    Receive(DndAction, u64),
     /// Two clicks, this many milliseconds apart.
     Click(u64),
     /// A press, motions, a hold of this many milliseconds and a release.
@@ -309,12 +311,28 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
         let none = (Vec::new(), (0, 0), Vec::new(), Vec::new());
         return Some((Mode::Keys, none.0, none.1, none.2, none.3, steps));
     }
-    if let [flag, x, y] = args.as_slice()
-        && flag == "--receive"
-    {
+    if args.first().is_some_and(|flag| flag == "--receive") {
+        let (mut action, mut hold) = (DndAction::Copy, 0);
+        args.remove(0);
+        loop {
+            match args.first().map(String::as_str) {
+                Some("--move") => {
+                    action = DndAction::Move;
+                    args.remove(0);
+                }
+                Some("--hold") => {
+                    hold = args.get(1)?.parse().ok()?;
+                    args.drain(..2);
+                }
+                _ => break,
+            }
+        }
+        let [x, y] = args.as_slice() else {
+            return None;
+        };
         let target = (x.parse().ok()?, y.parse().ok()?);
         return Some((
-            Mode::Receive,
+            Mode::Receive(action, hold),
             Vec::new(),
             target,
             Vec::new(),
@@ -536,7 +554,7 @@ impl Client {
             return;
         }
         match self.mode {
-            Mode::Receive => {
+            Mode::Receive(..) => {
                 self.step = Step::SourceSync;
                 self.move_to(self.target);
                 self.sync();
@@ -935,7 +953,7 @@ fn actions(actions: DndAction) -> String {
 impl DataDeviceHandler for Client {
     fn enter(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
         data_device: &WlDataDevice,
         _: f64,
@@ -958,7 +976,16 @@ impl DataDeviceHandler for Client {
         // Sent before the release on the same connection, so the compositor has them first.
         if offer.with_mime_types(|mimes| mimes.iter().any(|m| m == URI_LIST)) {
             offer.accept_mime_type(offer.serial, Some(URI_LIST.into()));
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
+            let Mode::Receive(action, hold) = self.mode else {
+                unreachable!("only receive mode reaches Step::DragEnter");
+            };
+            offer.set_actions(action, action);
+            if hold > 0 {
+                if let Err(e) = conn.flush() {
+                    eprintln!("client: flush error {e}");
+                }
+                sleep(Duration::from_millis(hold));
+            }
         } else {
             eprintln!("client: no text/uri-list");
             self.exit = Some(1);

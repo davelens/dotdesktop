@@ -39,6 +39,8 @@ pub struct DesktopIcon {
     label_height: u32,
     label_parts: Option<(WlSubsurface, WlBuffer)>,
     pub uri: String,
+    /// The shared raster on `surface`: the drag icon of a drag from this icon.
+    pub buffer: WlBuffer,
     highlight: Option<Highlight>,
     target: Option<Highlight>,
 }
@@ -137,6 +139,7 @@ impl DesktopIcon {
             label_height,
             label_parts,
             uri,
+            buffer: buffer.clone(),
             highlight: None,
             target: None,
         }

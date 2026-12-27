@@ -8,10 +8,10 @@ ab_glyph = "0.2"
 calloop = { version = "0.14", features = ["signals"] }
 fileops = { path = "../fileops" }
 resvg = { version = "0.51", default-features = false }
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 zbus = { version = "6.9", default-features = false, features = ["default-rt"] }
 
 [dev-dependencies]
 zbus = { version = "6.9", default-features = false, features = ["default-rt", "service"] }
 xkbcommon = { version = "0.8", default-features = false }
-rustix = { version = "1", default-features = false, features = ["fs", "std"] }

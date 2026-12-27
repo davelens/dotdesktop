@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M3d — outgoing drag of real icons
+Next: M3e — move on the desktop
 
 ## Ask
 
@@ -87,7 +87,7 @@ Follow-ups (from the [M2b Outcome](desktop-m2b-goal.md#outcome)):
 
 - No band rectangle without `wp_viewporter` (the `FullShm` highlight buffer is cell-size); the band still selects. Add a band-size shm buffer only when a compositor without `wp_viewporter` matters.
 - The band has no outline: a fill in the highlight colour only.
-- A drag from a multi-selection carries only the pressed icon's URI until M3 (outgoing drag of real icons).
+- A drag from a multi-selection carries only the pressed icon's URI until M3 (outgoing drag of real icons); done in [M3d](desktop-m3d-goal.md).
 - No additive band (Ctrl or Shift): the band replaces the selection until modifiers come with M2c.
 
 Follow-ups (from the [M2c Outcome](desktop-m2c-goal.md#outcome)):
@@ -134,6 +134,12 @@ Follow-ups (from the [M3c Outcome](desktop-m3c-goal.md#outcome)):
 - No `.desktop` launcher drop target (RUST.md "Layers" names it; no M3 slice has it).
 - No spring-loaded folders: a hover over a folder icon does not open it.
 
+Follow-ups (from the [M3d Outcome](desktop-m3d-goal.md#outcome)):
+
+- The drag icon of a multi-selection shows only the pressed icon's raster: no stack and no count.
+- No `ask` action on an outgoing drag (no menu until M4).
+- An own drag dropped on the desktop still copies into the desktop folder (`File exists` warning), and a dragged folder highlights over its own cell (M3e).
+
 ### M4 — File operations (open)
 
 Clipboard copy, cut and paste with the GNOME clipboard format, trash, context menu as `xdg_popup`. Accept: `bin/check` exit 0. Slices: to be cut.
@@ -168,7 +174,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M3a | dnd core and transfer formats: `fileops::transfer` (`Transfer`, `TransferFormat`, `UriList`, `Registry`), the dnd core emits `DndEvent`s, the desktop handler logs them; no behaviour change | M2e | [brief](desktop-m3a-goal.md) | done |
 | M3b | Drop on the empty desktop: copy (or move) dropped `file://` files and folders into the desktop folder without overwrite; the new icon takes the cell under the drop | M3a | [brief](desktop-m3b-goal.md) | done |
 | M3c | Drop on a folder icon: highlight under the pointer during the drag (`Motion`), copy or move into that folder | M3b | [brief](desktop-m3c-goal.md) | done |
-| M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | — | open |
+| M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | [brief](desktop-m3d-goal.md) | done |
 | M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | — | open |
 
 ## Done when
