@@ -25,6 +25,8 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
+  # The trash error step makes $trash/info read-only.
+  chmod -R u+rwx "$tmp" 2>/dev/null || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -1339,6 +1341,98 @@ after "$mark" '^icons=7 ' || fail "paste own: no 'icons=7'"
 after "$mark" '^positions saved=7$' || fail "paste own: no 'positions saved=7'"
 expect_positions "${paste_grid[@]}"
 echo "smoke: paste own ok"
+
+# Trash: Delete moves only $tmp/desktop entries into $trash (HOME="$tmp/home", XDG_DATA_HOME
+# unset). The first free cells are (0, 2) and (1, 0); one.txt is selected. $tmp has only
+# unreserved chars, so its Path= and URI forms are the same.
+trash=$tmp/home/.local/share/Trash
+# trash_lines <n>: the trash and remove lines after line <n>.
+trash_lines() {
+  tail -n +$(($1 + 1)) "$tmp/run.log" | sed -n 's/^\(trash \|warning: trash \|remove \)/smoke: run: &/p'
+}
+# desktop_add <path> <count>: moves <path> into $tmp/desktop; waits for icons=<count> and its save.
+desktop_add() {
+  local m
+  m=$(wc -l <"$tmp/run.log")
+  mv "$1" "$tmp/desktop/"
+  after "$m" "^icons=$2 " || fail "trash: no 'icons=$2' after adding $1"
+  after "$m" "^positions saved=$2\$" || fail "trash: no 'positions saved=$2' after adding $1"
+}
+# trash_done <name>: the watch removed the trashed icons and saved 7 cells.
+trash_done() {
+  after "$mark" '^icons=7 ' || fail "$1: no 'icons=7'"
+  after "$mark" '^positions saved=7$' || fail "$1: no 'positions saved=7'"
+  expect_positions "${paste_grid[@]}"
+}
+
+keys 15 1 click:1200:700 delete
+after "$mark" '^trash skip selected=0$' || fail "trash skip: no skip line"
+in_order "$mark" "key action=trash" "trash skip selected=0"
+quiet_after "$mark" '^trash uris='
+[[ ! -e $trash ]] || fail "trash skip: $trash exists"
+trash_lines "$mark"
+echo "smoke: trash skip ok"
+
+mkdir "$tmp/src/t dir"
+printf inner >"$tmp/src/t dir/inner.txt"
+printf t1 >"$tmp/src/t1.txt"
+desktop_add "$tmp/src/t dir" 8
+desktop_add "$tmp/src/t1.txt" 9
+tdir_uri=file://$tmp/desktop/t%20dir
+t1_uri=file://$tmp/desktop/t1.txt
+keys 16 6 click:64:276 ctrl+click:160:56 delete
+after "$mark" "^trash uri=$t1_uri " || fail "trash: no 'trash uri' lines"
+in_order "$mark" "select uri=$tdir_uri" "selected=1" "select uri=$t1_uri" "selected=2" \
+  "key action=trash" "trash uris=2"
+logged "$mark" "trash uri=$tdir_uri to=file://$trash/files/t%20dir" \
+  "trash uri=$t1_uri to=file://$trash/files/t1.txt"
+trash_done "trash"
+logged "$mark" "remove uri=$tdir_uri" "remove uri=$t1_uri"
+[[ ! -e $tmp/desktop/t1.txt && ! -e "$tmp/desktop/t dir" ]] || fail "trash: a source is left"
+[[ $(cat "$trash/files/t1.txt") == t1 ]] || fail "trash: files/t1.txt differs"
+[[ $(cat "$trash/files/t dir/inner.txt") == inner ]] || fail "trash: files/t dir/inner.txt differs"
+mapfile -t info <"$trash/info/t1.txt.trashinfo"
+[[ ${#info[@]} -eq 3 && ${info[0]} == "[Trash Info]" && ${info[1]} == "Path=$tmp/desktop/t1.txt" &&
+  ${info[2]} =~ ^DeletionDate=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] ||
+  fail "trash: t1.txt.trashinfo: $(cat "$trash/info/t1.txt.trashinfo")"
+[[ $(sed -n 2p "$trash/info/t dir.trashinfo") == "Path=$tmp/desktop/t%20dir" ]] ||
+  fail "trash: t dir.trashinfo: $(cat "$trash/info/t dir.trashinfo")"
+modes=$(stat -c %a "$trash" "$trash/files" "$trash/info" "$trash/info/t1.txt.trashinfo" | tr '\n' ' ')
+[[ $modes == "700 700 700 600 " ]] || fail "trash: modes $modes"
+trash_lines "$mark"
+sed 's/^/smoke: trashinfo: /' "$trash/info/t1.txt.trashinfo"
+echo "smoke: trash ok"
+
+printf 't1 again' >"$tmp/src/t1.txt"
+desktop_add "$tmp/src/t1.txt" 8
+keys 17 3 click:64:276 delete
+after "$mark" "^trash uri=$t1_uri " || fail "trash same name: no 'trash uri' line"
+in_order "$mark" "key action=trash" "trash uris=1" "trash uri=$t1_uri to=file://$trash/files/t1.2.txt"
+trash_done "trash same name"
+[[ $(cat "$trash/files/t1.txt") == t1 ]] || fail "trash same name: files/t1.txt changed"
+[[ $(cat "$trash/files/t1.2.txt") == "t1 again" ]] || fail "trash same name: files/t1.2.txt differs"
+[[ $(sed -n 2p "$trash/info/t1.2.txt.trashinfo") == "Path=$tmp/desktop/t1.txt" ]] ||
+  fail "trash same name: t1.2.txt.trashinfo: $(cat "$trash/info/t1.2.txt.trashinfo")"
+trash_lines "$mark"
+echo "smoke: trash same name ok"
+
+chmod 500 "$trash/info"
+printf t2 >"$tmp/src/t2.txt"
+desktop_add "$tmp/src/t2.txt" 8
+t2_uri=file://$tmp/desktop/t2.txt
+keys 18 3 click:64:276 delete
+after "$mark" "^warning: trash $t2_uri: " || fail "trash error: no warning"
+in_order "$mark" "key action=trash" "trash uris=1" \
+  "warning: trash $t2_uri: Permission denied (os error 13)"
+quiet_after "$mark" '^(trash uri=|remove uri=)'
+[[ $(cat "$tmp/desktop/t2.txt") == t2 ]] || fail "trash error: t2.txt changed"
+[[ ! -e $trash/files/t2.txt ]] || fail "trash error: files/t2.txt exists"
+trash_lines "$mark"
+chmod 700 "$trash/info"
+mark=$(wc -l <"$tmp/run.log")
+rm "$tmp/desktop/t2.txt"
+trash_done "trash error"
+echo "smoke: trash error ok"
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"

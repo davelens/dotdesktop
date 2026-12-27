@@ -7,6 +7,7 @@ pub mod icons;
 pub mod mime;
 pub mod rename;
 pub mod transfer;
+pub mod trash;
 pub mod uri;
 pub mod watch;
 pub mod xdg;
@@ -18,9 +19,10 @@ pub use icons::IconTheme;
 pub use mime::MimeDb;
 pub use rename::rename;
 pub use transfer::{GnomeCopiedFiles, Intent, Registry, Transfer, TransferFormat, UriList};
+pub use trash::{home_trash, trash};
 pub use uri::{file_path, file_uri};
 pub use watch::Watch;
-pub use xdg::{config_dirs, current_desktops, data_dirs, icon_dirs, state_home};
+pub use xdg::{config_dirs, current_desktops, data_dirs, data_home, icon_dirs, state_home};
 
 #[cfg(test)]
 mod test_util {

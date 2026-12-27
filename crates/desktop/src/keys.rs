@@ -1,8 +1,8 @@
 //! Keyboard: the layer surface takes keyboard focus on demand (a click on it). Arrow keys move
 //! the selection, Enter opens the selected icons, Escape clears, Ctrl+A selects all, Ctrl+C and
 //! Ctrl+X copy or cut the selected icons to the clipboard (`dnd.rs`), Ctrl+V pastes the clipboard
-//! into the desktop folder, F2 starts a label edit
-//! (`rename.rs`); while it is open, every key goes to the edit only. No key
+//! into the desktop folder, Delete moves the selected icons to the trash (`drop.rs`), F2 starts a
+//! label edit (`rename.rs`); while it is open, every key goes to the edit only. No key
 //! repeat: SCTK repeats only with `get_keyboard_with_repeat` or a `wl_keyboard` version 10
 //! compositor.
 
@@ -35,6 +35,7 @@ pub enum KeyAction {
     Copy,
     Cut,
     Paste,
+    Trash,
 }
 
 /// Keysyms, not keycodes: Ctrl+A follows the layout (on AZERTY the `a` key is evdev `KEY_Q`).
@@ -50,6 +51,7 @@ pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
         Keysym::c | Keysym::C if ctrl => Some(KeyAction::Copy),
         Keysym::x | Keysym::X if ctrl => Some(KeyAction::Cut),
         Keysym::v | Keysym::V if ctrl => Some(KeyAction::Paste),
+        Keysym::Delete if !ctrl => Some(KeyAction::Trash),
         Keysym::F2 => Some(KeyAction::Rename),
         _ => None,
     }
@@ -88,6 +90,7 @@ impl State {
             KeyAction::Copy => return self.clipboard_set(Intent::Copy, keyboard, serial, qh),
             KeyAction::Cut => return self.clipboard_set(Intent::Cut, keyboard, serial, qh),
             KeyAction::Paste => return self.paste(keyboard, serial),
+            KeyAction::Trash => return self.trash_selected(),
         };
         let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
         if let Some(t) = arrow_target(&selected, self.cursor_index(), &positions, dir) {
@@ -152,6 +155,7 @@ impl KeyboardHandler for State {
             KeyAction::Copy => "copy",
             KeyAction::Cut => "cut",
             KeyAction::Paste => "paste",
+            KeyAction::Trash => "trash",
         };
         println!("key action={name}");
         self.key(action, keyboard, serial, qh);
@@ -213,5 +217,7 @@ mod tests {
         assert_eq!(key_action(Keysym::v, true), Some(KeyAction::Paste));
         assert_eq!(key_action(Keysym::V, true), Some(KeyAction::Paste));
         assert_eq!(key_action(Keysym::v, false), None);
+        assert_eq!(key_action(Keysym::Delete, false), Some(KeyAction::Trash));
+        assert_eq!(key_action(Keysym::Delete, true), None);
     }
 }

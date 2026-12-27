@@ -237,6 +237,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         positions,
         saved,
         dropped: HashMap::new(),
+        trash: fileops::home_trash(env),
         rasters: HashMap::new(),
         mime_db,
         theme,
@@ -363,6 +364,8 @@ struct State {
     saved: HashMap<String, positions::Cell>,
     /// The cells of dropped entries (`drop.rs`), taken by the next `sync`.
     dropped: HashMap<String, positions::Cell>,
+    /// The home trash; `None` without `HOME` and `XDG_DATA_HOME`.
+    trash: Option<PathBuf>,
     /// One icon lookup and one raster per MIME type, shared by its icons.
     /// shortcut: rasters stay cached after their last icon is removed; free them when many MIME types come and go
     rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)>,

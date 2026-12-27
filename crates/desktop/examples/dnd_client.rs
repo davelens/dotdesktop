@@ -13,8 +13,8 @@
 //! moves to each further point, holds `hold_ms` and releases. Exit: 0 after the release, 2 on a
 //! setup error.
 //! Keys: `dnd_client --keys <step>...` types through a virtual keyboard with a fixed `us` keymap.
-//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `ctrl+<a-z>`,
-//! `ctrl+click:<x>:<y>`, `click:<x>:<y>` and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
+//! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `delete`,
+//! `ctrl+<a-z>`, `ctrl+click:<x>:<y>`, `click:<x>:<y>` and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
 //! 0 after the steps, 2 on a setup error.
 
 use std::{
@@ -94,6 +94,7 @@ const KEY_DOT: u32 = 52;
 const KEY_LEFT: u32 = 105;
 const KEY_RIGHT: u32 = 106;
 const KEY_DOWN: u32 = 108;
+const KEY_DELETE: u32 = 111;
 const SIZE: u32 = 64;
 const URI_LIST: &str = "text/uri-list";
 /// Motions to the client surface before a drag `enter` is given up.
@@ -119,10 +120,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
         eprintln!(
-            "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|ctrl+<a-z>|"
+            "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|delete|"
         );
         eprintln!(
-            "                          ctrl+click:<x>:<y>|click:<x>:<y>|type:<[a-z0-9.]+>>..."
+            "                          ctrl+<a-z>|ctrl+click:<x>:<y>|click:<x>:<y>|type:<[a-z0-9.]+>>..."
         );
         return Ok(ExitCode::from(2));
     };
@@ -265,6 +266,7 @@ fn key_step(arg: &str) -> Option<KeyStep> {
         "f2" => KEY_F2,
         "home" => KEY_HOME,
         "backspace" => KEY_BACKSPACE,
+        "delete" => KEY_DELETE,
         _ => {
             let mut letter = arg.strip_prefix("ctrl+").unwrap_or_default().chars();
             if let (Some(c @ 'a'..='z'), None) = (letter.next(), letter.next()) {

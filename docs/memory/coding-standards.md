@@ -4,7 +4,7 @@
 
 - Rust 1.100.1, pinned in `rust-toolchain.toml` (installed through mise).
 - The build needs `libxkbcommon` with its pkg-config file (SCTK feature `xkbcommon`): Arch `libxkbcommon`, Void `libxkbcommon-devel`.
-- Cargo workspace: `crates/desktop` (the layer-shell app) and `crates/fileops` (desktop folder, listing, inotify watch, `file_uri` and `file_path` (`file://` URIs, both directions), MIME lookup, icon theme lookup, default application lookup (`mimeapps.list`) `Exec` expansion with the app launch command, rename in one folder without overwrite (`renameat2` `RENAME_NOREPLACE`), copy and move into a folder without overwrite (`copy_into`, `move_into`), and the transfer formats (`Transfer`, `Intent`, `TransferFormat`, `UriList`, `GnomeCopiedFiles`, `Registry` with `Registry::clipboard`); shared with a future file manager). Split more only when the file manager work starts.
+- Cargo workspace: `crates/desktop` (the layer-shell app) and `crates/fileops` (desktop folder, `data_home`, the home trash (`home_trash`) and the move into it with a `.trashinfo` (`trash`), listing, inotify watch, `file_uri` and `file_path` (`file://` URIs, both directions), MIME lookup, icon theme lookup, default application lookup (`mimeapps.list`) `Exec` expansion with the app launch command, rename in one folder without overwrite (`renameat2` `RENAME_NOREPLACE`), copy and move into a folder without overwrite (`copy_into`, `move_into`), and the transfer formats (`Transfer`, `Intent`, `TransferFormat`, `UriList`, `GnomeCopiedFiles`, `Registry` with `Registry::clipboard`); shared with a future file manager). Split more only when the file manager work starts.
 
 ## Full check
 

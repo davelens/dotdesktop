@@ -3,7 +3,8 @@
 //! take the free cells from the one under the drop. The folder under an accepted drag is
 //! highlighted. An own drag dropped on the desktop moves the dragged icons to the free cells from
 //! the one under the drop; a dragged folder is no drop target for its own drag. Pasted entries
-//! (Ctrl+V) go into the desktop folder and take the first free cells.
+//! (Ctrl+V) go into the desktop folder and take the first free cells. Delete moves the selected
+//! entries to the home trash.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -103,6 +104,27 @@ impl State {
         println!("paste intent={intent} uris={}", transfer.uris.len());
         for uri in &transfer.uris {
             transfer_one("paste", uri, &self.desktop, moving);
+        }
+    }
+
+    /// Moves the selected entries to the home trash; the watch removes their icons.
+    pub fn trash_selected(&mut self) {
+        let selected: Vec<_> = (self.icons.iter())
+            .filter(|icon| icon.selected())
+            .map(|icon| (icon.entry.path.clone(), icon.uri.clone()))
+            .collect();
+        if selected.is_empty() {
+            return println!("trash skip selected=0");
+        }
+        let Some(trash) = &self.trash else {
+            return eprintln!("warning: trash: no home trash");
+        };
+        println!("trash uris={}", selected.len());
+        for (path, uri) in selected {
+            match fileops::trash(&path, trash) {
+                Ok(to) => println!("trash uri={uri} to={}", fileops::file_uri(&to)),
+                Err(e) => eprintln!("warning: trash {uri}: {e}"),
+            }
         }
     }
 }

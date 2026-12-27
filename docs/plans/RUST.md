@@ -221,7 +221,7 @@ Use only standards. Do not use file-manager-specific APIs. A future file manager
 | Drag and drop, clipboard | Transfer formats (see "Adapters: transfer formats") |
 | Open or reveal a folder | `org.freedesktop.FileManager1` D-Bus: `ShowFolders`, `ShowItems`, `ShowItemProperties`. `ShowFolders` is used on a folder double-click (M1f) |
 | Open a file | `mimeapps.list` + `.desktop` entries |
-| Trash | FreeDesktop Trash spec |
+| Trash | FreeDesktop Trash spec: the Delete key moves the selected icons to the home trash (`$XDG_DATA_HOME/Trash`, `files` and a `.trashinfo` in `info`), as GLib `g_file_trash`; no top-directory trash (M4c) |
 | Thumbnails | Thumbnail Managing spec (`~/.cache/thumbnails`), shared with Nautilus |
 | Icons | Icon Theme spec + shared-mime-info |
 | Desktop folder | `XDG_DESKTOP_DIR` from `~/.config/user-dirs.dirs` |
@@ -244,6 +244,7 @@ crates/
   fileops/          shared with the future file manager
     transfer.rs     Transfer, Intent, TransferFormat trait, Registry, UriList, GnomeCopiedFiles
     copy.rs         copy_into, move_into: copy and move into a folder, never over an existing name
+    trash.rs        home_trash, trash: move into the home trash by the FreeDesktop Trash spec
     uri.rs          file_uri, file_path: file:// URIs, both directions
     ...             copy, move, trash, rename, MIME lookup, app launch, icon lookup
 ```

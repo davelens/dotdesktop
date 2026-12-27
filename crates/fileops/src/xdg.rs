@@ -5,11 +5,7 @@ use std::path::PathBuf;
 
 /// `$XDG_DATA_HOME` (else `$HOME/.local/share`), then `$XDG_DATA_DIRS`; relative values are ignored.
 pub fn data_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    let data_home = env("XDG_DATA_HOME")
-        .filter(|v| v.starts_with('/'))
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".local/share")));
+    let data_home = data_home(&env);
     let dirs = env("XDG_DATA_DIRS")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
@@ -42,6 +38,18 @@ pub fn config_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
                 .map(PathBuf::from),
         )
         .collect()
+}
+
+/// `$XDG_DATA_HOME` (else `$HOME/.local/share`); a relative value is ignored.
+pub fn data_home(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("XDG_DATA_HOME")
+        .filter(|v| v.starts_with('/'))
+        .map(PathBuf::from)
+        .or_else(|| {
+            env("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })
 }
 
 /// `$XDG_STATE_HOME` (else `$HOME/.local/state`); a relative value is ignored.
@@ -165,6 +173,26 @@ mod tests {
         assert_eq!(st(&[("XDG_STATE_HOME", "/st")]), Some("/st".into()));
         assert_eq!(st(&[]), None);
         assert_eq!(st(&[("HOME", "")]), None);
+    }
+
+    #[test]
+    fn data_home_dirs() {
+        let dh = |vars: &[(&str, &str)]| data_home(env(vars));
+        assert_eq!(
+            dh(&[("HOME", "/home/u")]),
+            Some("/home/u/.local/share".into())
+        );
+        assert_eq!(
+            dh(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "/d")]),
+            Some("/d".into())
+        );
+        assert_eq!(
+            dh(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "rel")]),
+            Some("/home/u/.local/share".into())
+        );
+        assert_eq!(dh(&[("XDG_DATA_HOME", "/d")]), Some("/d".into()));
+        assert_eq!(dh(&[]), None);
+        assert_eq!(dh(&[("HOME", "")]), None);
     }
 
     #[test]

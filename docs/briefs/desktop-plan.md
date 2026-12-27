@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M4c — trash
+Next: M4d — context menu
 
 ## Ask
 
@@ -168,6 +168,15 @@ Follow-ups (from the [M4b Outcome](desktop-m4b-goal.md#outcome)):
 - SCTK 0.21.1 calls `DataDeviceHandler::selection` only for a new offer: the desktop finds a cleared selection after each event loop dispatch (`State::selection_cleared`).
 - The paste copy is synchronous in the event loop (the drop `shortcut:`).
 
+Follow-ups (from the [M4c Outcome](desktop-m4c-goal.md#outcome)):
+
+- Home trash only: no top-directory trash (`$topdir/.Trash/$uid`, `$topdir/.Trash-$uid`); an entry on another filesystem stays with an `Invalid cross-device link (os error 18)` warning.
+- No `directorysizes` cache update.
+- No NAME_MAX truncation: a name too long for its `.trashinfo` stays with a `File name too long (os error 36)` warning.
+- Shift+Delete also trashes (Nautilus 51.2 deletes permanently); no permanent delete.
+- No undo and no dialog after a failed trash: only a `warning: trash …` line on stderr.
+- The trash rename is synchronous in the event loop.
+
 ### M5 — Outputs (open)
 
 Multi-output behavior (the user decides first), compositor matrix on each installed compositor. Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: to be cut.
@@ -202,7 +211,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | [brief](desktop-m3e-goal.md) | done |
 | M4a | Clipboard copy and cut: Ctrl+C and Ctrl+X set the selection to the selected URIs as `x-special/gnome-copied-files` and `text/uri-list`; data-control test client | M3e | [brief](desktop-m4a-goal.md) | done |
 | M4b | Paste: Ctrl+V copies, or for `cut` moves, the clipboard's `file://` entries into the desktop folder without overwrite; a cut paste clears the selection | M4a | [brief](desktop-m4b-goal.md) | done |
-| M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | — | open |
+| M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | [brief](desktop-m4c-goal.md) | done |
 | M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | — | open |
 
 ## Done when
