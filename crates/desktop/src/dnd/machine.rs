@@ -1,5 +1,6 @@
 //! The dnd core of RUST.md "Layers": raw data-device input in, `DndEvent`s out. It holds the
-//! format registry and the drag state, and touches no Wayland object and no file.
+//! format registry and the drag state, and touches no Wayland object and no file. `own` marks an
+//! offer and a drop of the desktop's own drag.
 
 use fileops::{Registry, Transfer};
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
@@ -18,10 +19,12 @@ pub enum DndEvent {
     },
     /// A leave without a drop.
     Leave,
+    /// `own`: a drop of the desktop's own drag.
     Drop {
         transfer: Transfer,
         action: DndAction,
         pos: (i32, i32),
+        own: bool,
     },
     SourceDropped {
         action: DndAction,
@@ -39,12 +42,14 @@ pub struct Dropped {
     pub mime: &'static str,
     action: DndAction,
     pos: (i32, i32),
+    own: bool,
 }
 
 /// No position: `motion` and `drop` get their own.
 struct Incoming {
     format: Option<&'static str>,
     action: DndAction,
+    own: bool,
 }
 
 pub struct Core {
@@ -72,12 +77,14 @@ impl Core {
         mimes: &[String],
         source_actions: DndAction,
         pos: (i32, i32),
+        own: bool,
     ) -> (Option<&'static str>, DndEvent) {
         let formats = self.registry.known(mimes);
         let format = formats.first().copied();
         self.incoming = Some(Incoming {
             format,
             action: DndAction::empty(),
+            own,
         });
         let event = DndEvent::Enter {
             formats,
@@ -116,6 +123,7 @@ impl Core {
             mime: incoming.format?,
             action: incoming.action,
             pos,
+            own: incoming.own,
         })
     }
 
@@ -124,6 +132,7 @@ impl Core {
             transfer: self.registry.get(dropped.mime)?.decode(bytes)?,
             action: dropped.action,
             pos: dropped.pos,
+            own: dropped.own,
         })
     }
 
@@ -173,7 +182,7 @@ mod tests {
     fn enter_accepts_known_format() {
         let all = DndAction::Copy | DndAction::Move | DndAction::Ask;
         assert_eq!(
-            core().enter(&mimes(NAUTILUS), all, (10, 20)),
+            core().enter(&mimes(NAUTILUS), all, (10, 20), false),
             (
                 Some("text/uri-list"),
                 DndEvent::Enter {
@@ -188,7 +197,7 @@ mod tests {
     #[test]
     fn enter_rejects_unknown_formats() {
         assert_eq!(
-            core().enter(&mimes(&["text/plain"]), DndAction::Copy, (1, 2)),
+            core().enter(&mimes(&["text/plain"]), DndAction::Copy, (1, 2), false),
             (
                 None,
                 DndEvent::Enter {
@@ -203,7 +212,7 @@ mod tests {
     #[test]
     fn drop_decodes_accepted_format() {
         let mut c = core();
-        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20), false);
         c.selected_action(DndAction::Copy);
         let dropped = c.drop((640, 360)).unwrap();
         assert_eq!(c.leave(), None);
@@ -214,18 +223,43 @@ mod tests {
                     uris: vec!["file:///a".into(), "file:///b".into()]
                 },
                 action: DndAction::Copy,
-                pos: (640, 360)
+                pos: (640, 360),
+                own: false
             })
         );
+    }
+
+    #[test]
+    fn own_drop_keeps_flag() {
+        let mut c = core();
+        let actions = DndAction::Copy | DndAction::Move;
+        c.enter(&mimes(NAUTILUS), actions, (1, 2), true);
+        c.selected_action(DndAction::Move);
+        let dropped = c.drop((5, 6)).unwrap();
+        let drop = |own| {
+            Some(DndEvent::Drop {
+                transfer: Transfer {
+                    uris: vec!["file:///a".into()],
+                },
+                action: DndAction::Move,
+                pos: (5, 6),
+                own,
+            })
+        };
+        assert_eq!(c.received(dropped, b"file:///a\r\n"), drop(true));
+        c.enter(&mimes(NAUTILUS), actions, (1, 2), false);
+        c.selected_action(DndAction::Move);
+        let dropped = c.drop((5, 6)).unwrap();
+        assert_eq!(c.received(dropped, b"file:///a\r\n"), drop(false));
     }
 
     #[test]
     fn motion_only_for_accepted_offer() {
         let mut c = core();
         assert_eq!(c.motion((5, 6)), None);
-        c.enter(&mimes(&["text/plain"]), DndAction::Copy, (1, 2));
+        c.enter(&mimes(&["text/plain"]), DndAction::Copy, (1, 2), false);
         assert_eq!(c.motion((5, 6)), None);
-        c.enter(&mimes(NAUTILUS), DndAction::Copy, (1, 2));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (1, 2), false);
         assert_eq!(c.motion((5, 6)), Some(DndEvent::Motion { pos: (5, 6) }));
         c.drop((0, 0));
         assert_eq!(c.motion((5, 6)), None);
@@ -234,7 +268,7 @@ mod tests {
     #[test]
     fn leave_without_drop() {
         let mut c = core();
-        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20), false);
         assert_eq!(c.leave(), Some(DndEvent::Leave));
         assert_eq!(c.leave(), None);
     }
@@ -243,7 +277,7 @@ mod tests {
     fn drop_without_accepted_format() {
         let mut c = core();
         assert!(c.drop((0, 0)).is_none());
-        c.enter(&mimes(&["text/plain"]), DndAction::Copy, (10, 20));
+        c.enter(&mimes(&["text/plain"]), DndAction::Copy, (10, 20), false);
         assert!(c.drop((0, 0)).is_none());
     }
 
@@ -251,7 +285,7 @@ mod tests {
     fn received_undecodable_body() {
         let mut c = core();
         for body in [&b"# only\r\n"[..], b"\xff"] {
-            c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+            c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20), false);
             let dropped = c.drop((0, 0)).unwrap();
             assert_eq!(c.received(dropped, body), None);
         }
@@ -261,11 +295,11 @@ mod tests {
     fn selected_action_changes_only() {
         let mut c = core();
         assert!(!c.selected_action(DndAction::Copy));
-        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20), false);
         assert!(c.selected_action(DndAction::Copy));
         assert!(!c.selected_action(DndAction::Copy));
         assert!(c.selected_action(DndAction::Move));
-        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20));
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (10, 20), false);
         assert!(c.selected_action(DndAction::Move));
     }
 

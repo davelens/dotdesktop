@@ -2,6 +2,7 @@
 //! per icon, `<column> <row> <name>`, sorted by cell; in the name `\` is `\\` and a newline is
 //! `\n`. New entries take their saved cell when it is free and inside the grid, then (second pass)
 //! the first free cell in column-major order, so an unsaved name cannot take a later name's cell.
+//! A move on the desktop gives the moved icons the free cells from the one under the drop.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -81,6 +82,20 @@ pub fn cells_from(start: Cell, rows: u32) -> impl Iterator<Item = Cell> {
         .skip(start.1 as usize)
 }
 
+/// The new cell of each `(cell, moving)` icon, in order: kept icons keep their cell, moving icons
+/// take the cells from `start` that no kept icon holds. A moving icon's own cell is free.
+pub fn move_cells(icons: &[(Cell, bool)], start: Cell, rows: u32) -> Vec<Cell> {
+    let taken: HashSet<Cell> = icons.iter().filter(|i| !i.1).map(|i| i.0).collect();
+    let mut free = cells_from(start, rows).filter(|c| !taken.contains(c));
+    icons
+        .iter()
+        .map(|&(cell, moving)| match moving {
+            true => free.next().expect("the grid has no last column"),
+            false => cell,
+        })
+        .collect()
+}
+
 /// An empty map when the file does not exist yet.
 pub fn load(path: &Path) -> io::Result<HashMap<String, Cell>> {
     match fs::read_to_string(path) {
@@ -105,7 +120,7 @@ pub fn save(path: &Path, cells: &HashMap<String, Cell>) -> io::Result<()> {
 mod tests {
     use std::collections::{HashMap, HashSet};
 
-    use super::{Cell, cells_from, format, parse, place};
+    use super::{Cell, cells_from, format, move_cells, parse, place};
 
     fn map(items: &[(&str, Cell)]) -> HashMap<String, Cell> {
         items.iter().map(|(n, c)| (n.to_string(), *c)).collect()
@@ -145,6 +160,25 @@ mod tests {
     fn cells_from_column_major() {
         let cells: Vec<Cell> = cells_from((6, 4), 6).take(4).collect();
         assert_eq!(cells, [(6, 4), (6, 5), (7, 0), (7, 1)]);
+    }
+
+    #[test]
+    fn move_cells_from_drop() {
+        let icons = [
+            ((0, 0), false),
+            ((0, 1), true),
+            ((0, 2), true),
+            ((1, 0), false),
+        ];
+        assert_eq!(
+            move_cells(&icons, (0, 2), 3),
+            [(0, 0), (0, 2), (1, 1), (1, 0)]
+        );
+        assert_eq!(move_cells(&[((0, 1), true)], (0, 1), 3), [(0, 1)]);
+        let icons = [((0, 0), false), ((0, 1), true)];
+        assert_eq!(move_cells(&icons, (0, 0), 3), [(0, 0), (0, 1)]);
+        let icons = [((0, 0), true), ((0, 1), true)];
+        assert_eq!(move_cells(&icons, (2, 2), 3), [(2, 2), (3, 0)]);
     }
 
     #[test]

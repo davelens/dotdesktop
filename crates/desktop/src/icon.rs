@@ -145,6 +145,14 @@ impl DesktopIcon {
         }
     }
 
+    /// Sync mode: the layer surface's next commit applies it; the label and highlights move along.
+    pub fn move_to(&mut self, cell: Cell) {
+        let (x, y) = cell_position(cell);
+        self.subsurface.set_position(x, y);
+        self.cell = cell;
+        self.position = (x, y);
+    }
+
     /// The band touches the icon square or the label; the cell margins do not count.
     pub fn touched_by(&self, band: &Rect) -> bool {
         icon_rects(self.position, self.label_height)

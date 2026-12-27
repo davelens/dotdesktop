@@ -73,7 +73,7 @@ pub enum DndEvent {
     Enter { formats: Vec<&'static str>, actions: DndAction, pos: (i32, i32) }, // formats empty: rejected
     Motion { pos: (i32, i32) },          // accepted offers only: the folder highlight
     Leave,                               // a leave without a drop
-    Drop { transfer: Transfer, action: DndAction, pos: (i32, i32) },
+    Drop { transfer: Transfer, action: DndAction, pos: (i32, i32), own: bool }, // own: the desktop's own drag
     // Outgoing drag (the desktop is the source)
     SourceDropped { action: DndAction },
     SourceFinished { action: DndAction },   // move finished: refresh, do not delete
@@ -90,6 +90,8 @@ pub struct Transfer {
 Positions are layer-surface coordinates rounded to `i32`: `dnd.rs` adds the offset of the icon or label subsurface under the pointer (`State::layer_pos`). The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`). For a `Drop`, `drop.rs` copies (or, when the negotiated action contains `move`, moves) the `file://` entries without overwrite (`fileops::copy_into`, `move_into`), before `wl_data_offer.finish`: into the folder icon whose grid cell is under the drop, else into the desktop folder. During an accepted drag, `Enter` and `Motion` make `drop.rs` highlight the folder icon whose cell is under the pointer (a second highlight subsurface on the icon); each data-device `leave` removes it.
 
 An outgoing drag (a motion past the drag threshold after a press on an icon) carries the URIs of the selected icons in icon order when the pressed icon is selected, else only the pressed icon's URI, and offers the actions `copy` and `move`. The desktop deletes nothing after a `move`: the target moves the file, and the watch removes the icon. The source writes its data through a non-blocking calloop source (the `WritePipe` with `O_NONBLOCK`), so a slow or large read never blocks the event loop.
+
+An offer that enters while the desktop's own drag runs is its own (`own`; Wayland does not name the source, and one seat runs one drag). An own offer prefers `move`. An own drop on a folder icon that is not dragged moves the dragged entries into it; an own drop elsewhere moves the dragged icons to the free cells from the one under the drop and saves the positions, with no file operation. A dragged folder is no drop target for its own drag (no highlight, no move into itself). The own drop's data still goes through the pipe from the desktop's own source.
 
 The desktop handler decides what to do: copy or move into the desktop folder, into a folder icon, or start a `.desktop` launcher with the files.
 
@@ -223,7 +225,7 @@ Use only standards. Do not use file-manager-specific APIs. A future file manager
 | Desktop folder | `XDG_DESKTOP_DIR` from `~/.config/user-dirs.dirs` |
 | Folder changes | inotify |
 
-Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `$XDG_STATE_HOME/dotdesktop/positions` (default `~/.local/state/dotdesktop/positions`), keyed by file name: one line per icon, `<column> <row> <name>` (grid cells, `\\` and `\n` escapes in the name). Kept icons stay in their cells; a new entry takes its saved cell when it is free, else the first free cell in column-major order. A dropped entry takes the cell under the drop when it is free, else the next free cell in column-major order from there.
+Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `$XDG_STATE_HOME/dotdesktop/positions` (default `~/.local/state/dotdesktop/positions`), keyed by file name: one line per icon, `<column> <row> <name>` (grid cells, `\\` and `\n` escapes in the name). Kept icons stay in their cells; a new entry takes its saved cell when it is free, else the first free cell in column-major order. A dropped entry takes the cell under the drop when it is free, else the next free cell in column-major order from there. Icons moved on the desktop take the free cells from the one under the drop in column-major order, in icon order (the cells of the moved icons count as free); the relative layout of a multi-selection is not kept.
 
 ## Workspace layout
 

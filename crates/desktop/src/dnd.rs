@@ -9,7 +9,8 @@
 //! double-click on an icon opens its entry. Every left press
 //! first updates the selection (`State::press_select`); a left drag on the empty desktop is the
 //! rubber band (`select::Band`); a left press with Ctrl on an icon toggles it, with no drag or
-//! double-click. The seat's keyboards (`keys.rs`) live here with the pointers.
+//! double-click. The seat's keyboards (`keys.rs`) live here with the pointers. An own drag dropped
+//! on the desktop moves the dragged icons (`drop.rs`).
 
 mod machine;
 
@@ -102,6 +103,14 @@ impl State {
             .expect("seat and data device events only arrive when Dnd is bound")
     }
 
+    /// The URIs of the running outgoing drag; empty without one.
+    pub fn dragged(&self) -> &[String] {
+        self.dnd
+            .as_ref()
+            .and_then(|dnd| dnd.source.as_ref())
+            .map_or(&[], |(_, transfer, _)| &transfer.uris)
+    }
+
     /// The desktop handler: one line per event; `drop.rs` copies or moves the URIs of a `Drop`.
     fn dnd_event(&mut self, event: DndEvent, qh: &QueueHandle<State>) {
         match event {
@@ -129,6 +138,7 @@ impl State {
                 transfer,
                 action,
                 pos: (x, y),
+                own,
             } => {
                 println!(
                     "dnd event drop action={} x={x} y={y} uris={}",
@@ -138,7 +148,7 @@ impl State {
                 for uri in &transfer.uris {
                     println!("dnd uri={uri}");
                 }
-                self.drop_files(&transfer.uris, action, (x, y));
+                self.drop_files(&transfer.uris, action, (x, y), own);
             }
             DndEvent::SourceDropped { action } => {
                 println!("dnd event source-dropped action={}", actions(action))
@@ -211,10 +221,19 @@ impl DataDeviceHandler for State {
             actions(offer.source_actions)
         );
         let pos = self.layer_pos(surface, x, y);
-        let (format, event) = self.dnd().core.enter(&mimes, offer.source_actions, pos);
+        // shortcut: an offer that enters during the desktop's own drag counts as its own; another seat's parallel drag would too. Mark the source's data when multi-seat matters.
+        let own = self.dnd().source.is_some();
+        let (format, event) = self
+            .dnd()
+            .core
+            .enter(&mimes, offer.source_actions, pos, own);
         if let Some(format) = format {
             offer.accept_mime_type(offer.serial, Some(format.into()));
-            offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
+            let preferred = match own {
+                true => DndAction::Move,
+                false => DndAction::Copy,
+            };
+            offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
         } else {
             offer.accept_mime_type(offer.serial, None);
             offer.set_actions(DndAction::empty(), DndAction::empty());

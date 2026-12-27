@@ -1053,6 +1053,93 @@ quiet_after "$mark" '^(watch entries=|icon |drop copy|drop move)'
 expect_positions "${drop_lines[@]}"
 echo "smoke: drop folder self ok"
 
+# Move on the desktop: own drags of one unselected icon each. Their '^dnd ' lines mix source and
+# target events, so the blocks check presence ('logged'), not order. Each move acts only on icons
+# and files in $tmp/desktop.
+own_drop='^(watch entries=|drop copy|drop move|drop target|warning: drop)'
+# own_done <step>: the band client released and the own drag finished.
+own_done() {
+  band_wait "$1"
+  after "$mark" '^dnd event source-finished action=move$' || fail "$1: no 'dnd event source-finished action=move'"
+}
+
+# three.txt in (6, 5) to the empty cell (4, 1).
+band_start move1 300 640 606 660 606 400 140
+own_done move1
+logged "$mark" \
+  "dnd source start uris=1 icon=32,32" \
+  "dnd source uri=file://$tmp/desktop/three.txt" \
+  "dnd enter mimes=text/uri-list source_actions=copy,move" \
+  "dnd action=move" \
+  "dnd source action=move" \
+  "dnd drop x=400 y=140" \
+  "dnd event drop action=move x=400 y=140 uris=1" \
+  "dnd uri=file://$tmp/desktop/three.txt" \
+  "dnd finished" \
+  "dnd source finished" \
+  "drop own uris=1" \
+  "move uri=file://$tmp/desktop/three.txt x=416 y=134" \
+  "positions saved=8"
+! tail -n +$((mark + 1)) "$tmp/run.log" | grep -qxF "dnd source cancelled" || fail "move one: source cancelled"
+quiet_after "$mark" "$own_drop"
+[[ $(cat "$tmp/desktop/three.txt") == three ]] || fail "move one: three.txt changed"
+expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name" "4 1 three.txt" \
+  "6 3 one.txt" "6 4 dir"
+pixels 448 166 26a269 640 606 000000
+tail -n +$((mark + 1)) "$tmp/run.log" | grep '^dnd ' | sed 's/^/smoke: run: /'
+echo "smoke: move one ok"
+
+# one.txt in (6, 3) dropped on c.txt in (0, 2): (0, 3) and (0, 4) are taken, (0, 5) is free.
+band_start move2 300 640 386 660 386 64 276
+own_done move2
+logged "$mark" \
+  "dnd drop x=64 y=276" \
+  "dnd event drop action=move x=64 y=276 uris=1" \
+  "drop own uris=1" \
+  "move uri=file://$tmp/desktop/one.txt x=32 y=574" \
+  "positions saved=8"
+[[ $(tail -n +$((mark + 1)) "$tmp/run.log" | grep -c '^move uri=') -eq 1 ]] || fail "move taken: not one 'move uri=' line"
+quiet_after "$mark" "$own_drop"
+move_lines=("0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt"
+  "4 1 three.txt" "6 4 dir")
+expect_positions "${move_lines[@]}"
+pixels 64 606 26a269 64 276 26a269 640 386 000000
+echo "smoke: move taken ok"
+
+# dir in (6, 4) dropped in its own cell: no drop target, no move.
+band_start move3 300 640 496 660 496 660 530
+own_done move3
+logged "$mark" \
+  "dnd event drop action=move x=660 y=530 uris=1" \
+  "dnd uri=file://$tmp/desktop/dir" \
+  "drop own uris=1"
+quiet_after "$mark" "${own_drop%)}|move uri=|positions saved)"
+[[ $(ls -A "$tmp/desktop/dir") == $'four.txt\ninner.txt' ]] || fail "move folder self: dir changed"
+expect_positions "${move_lines[@]}"
+echo "smoke: move folder self ok"
+
+# c.txt in (0, 2) dropped on the dir icon: a move into dir.
+band_start move4 1500 64 276 84 276 640 496
+wait_for "$tmp/client-bandmove4.log" '^client band moved$' || fail "move into folder: no 'client band moved'"
+after "$mark" "^drop target uri=file://$tmp/desktop/dir\$" || fail "move into folder: no target line"
+pixels 680 470 $highlight
+own_done move4
+logged "$mark" \
+  "dnd event drop action=move x=640 y=496 uris=1" \
+  "drop own uris=1" \
+  "drop target uri=file://$tmp/desktop/dir" \
+  "drop move uri=file://$tmp/desktop/c.txt to=file://$tmp/desktop/dir/c.txt" \
+  "drop target none"
+! tail -n +$((mark + 1)) "$tmp/run.log" | grep -q '^move uri=' || fail "move into folder: a 'move uri=' line"
+expect_after "$mark" "watch entries=7" "remove uri=file://$tmp/desktop/c.txt" \
+  "icons=7 rasters=2 labels=$((labels > 0 ? 7 : 0))"
+after "$mark" '^positions saved=7$' || fail "move into folder: no 'positions saved=7'"
+[[ -e $tmp/desktop/dir/c.txt && ! -e $tmp/desktop/c.txt ]] || fail "move into folder: files differ"
+expect_positions "0 0 $first" "0 1 Folder" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" "4 1 three.txt" \
+  "6 4 dir"
+pixels 680 470 000000 64 276 000000
+echo "smoke: move into folder ok"
+
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
 status=0
@@ -1065,7 +1152,7 @@ touch "$tmp/desktop/d.txt"
 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run2.log" '^configured ' || fail "restart: no configure"
-before_configured "$tmp/run2.log" "positions path=$pos_file loaded=8" "positions saved=9"
+before_configured "$tmp/run2.log" "positions path=$pos_file loaded=7" "positions saved=8"
 txt="size=64 mime=text/plain icon=$text_icon"
 qqq="size=64 mime=application/octet-stream icon=none"
 if [[ $labels -gt 0 ]]; then
@@ -1077,23 +1164,22 @@ else
   expected=("icon x=32 y=24 $txt uri=file://$tmp/desktop/b.txt")
 fi
 expected+=(
-  "icon x=32 y=244 $txt uri=file://$tmp/desktop/c.txt"
-  "icon x=32 y=574 $txt uri=file://$tmp/desktop/d.txt"
+  "icon x=32 y=244 $txt uri=file://$tmp/desktop/d.txt"
   "icon x=608 y=464 size=64 mime=inode/directory icon=$folder_png uri=file://$tmp/desktop/dir"
   "icon x=32 y=134 size=64 mime=inode/directory icon=$share/icons/hicolor/48x48/places/folder.png uri=file://$tmp/desktop/Folder"
 )
 [[ $labels -gt 0 ]] || expected+=("icon x=32 y=354 $qqq uri=$notes_uri")
 expected+=(
-  "icon x=608 y=354 $txt uri=file://$tmp/desktop/one.txt"
-  "icon x=608 y=574 $txt uri=file://$tmp/desktop/three.txt"
+  "icon x=32 y=574 $txt uri=file://$tmp/desktop/one.txt"
+  "icon x=416 y=134 $txt uri=file://$tmp/desktop/three.txt"
   "icon x=32 y=464 $txt uri=$long_uri"
-  "icons=9 rasters=2 labels=$((labels > 0 ? 9 : 0))"
+  "icons=8 rasters=2 labels=$((labels > 0 ? 8 : 0))"
 )
 actual=$(grep -E '^(icon |icons=)' "$tmp/run2.log" || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "restart lines differ: $actual"
-expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name" "0 5 d.txt" \
-  "6 3 one.txt" "6 4 dir" "6 5 three.txt"
-pixels 64 386 3584e4 64 606 26a269 640 386 26a269
+expect_positions "0 0 $first" "0 1 Folder" "0 2 d.txt" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" \
+  "4 1 three.txt" "6 4 dir"
+pixels 64 386 3584e4 64 606 26a269 64 276 26a269 448 166 26a269 640 386 000000
 sed -n 's/^\(icon\|icons=\|positions\)/smoke: run: &/p' "$tmp/run2.log"
 kill -TERM "$desk_pid"
 status=0

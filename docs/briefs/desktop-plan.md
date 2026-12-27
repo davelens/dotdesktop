@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M3e — move on the desktop
+Next: M4 — file operations (cut into slices first)
 
 ## Ask
 
@@ -114,9 +114,11 @@ Follow-ups (from the [M2e Outcome](desktop-m2e-goal.md#outcome)):
 - External renames (`mv`, Nautilus) take the first free cell: the watch reports only an event count, no inotify `MOVED_FROM` / `MOVED_TO` cookie match. Only F2 keeps the cell. Match the cookies in `Watch` when this matters.
 - The key is the lossy UTF-8 file name: two non-UTF-8 names that give the same lossy string share one saved cell.
 - One grid from the first configure's height: a saved row outside a shorter grid falls back to the first free cell (M5 brings output changes).
-- No icon moves until M3 (move on the desktop) or M5 (output changes): kept icons never leave their cell.
+- No icon moves until M3 (move on the desktop) or M5 (output changes): kept icons never leave their cell. The move on the desktop is done in [M3e](desktop-m3e-goal.md).
 
-### M3 — Drag and drop (open)
+### M3 — Drag and drop (done)
+
+Done 2026-12-27: evidence in the [M3e Outcome](desktop-m3e-goal.md#outcome) (`bin/check` exit 0, the user's Nautilus check of both directions on Sway, `rss_kb` 14240 – 14424 in the debug build).
 
 dnd core, `DndEvent`, `TransferFormat` registry, URI list format, drop handlers, outgoing drag of real icons, move on the desktop. Accept: `bin/check` exit 0; the user confirms both directions with Nautilus. Slices: M3a, M3b, M3c, M3d, M3e (cut in the [M3a brief](desktop-m3a-goal.md#slicing), approved by delegation (user AFK)).
 
@@ -130,7 +132,7 @@ Follow-ups (from the [M3b Outcome](desktop-m3b-goal.md#outcome)):
 
 Follow-ups (from the [M3c Outcome](desktop-m3c-goal.md#outcome)):
 
-- The desktop's own drag of a folder icon highlights that folder over its own cell, and a drop there gives the "into itself" warning (M3d and M3e change own drags).
+- The desktop's own drag of a folder icon highlights that folder over its own cell, and a drop there gives the "into itself" warning (M3d and M3e change own drags). Done in [M3e](desktop-m3e-goal.md): a dragged folder is no drop target for its own drag.
 - No `.desktop` launcher drop target (RUST.md "Layers" names it; no M3 slice has it).
 - No spring-loaded folders: a hover over a folder icon does not open it.
 
@@ -138,7 +140,14 @@ Follow-ups (from the [M3d Outcome](desktop-m3d-goal.md#outcome)):
 
 - The drag icon of a multi-selection shows only the pressed icon's raster: no stack and no count.
 - No `ask` action on an outgoing drag (no menu until M4).
-- An own drag dropped on the desktop still copies into the desktop folder (`File exists` warning), and a dragged folder highlights over its own cell (M3e).
+- An own drag dropped on the desktop still copies into the desktop folder (`File exists` warning), and a dragged folder highlights over its own cell (M3e). Done in [M3e](desktop-m3e-goal.md).
+
+Follow-ups (from the [M3e Outcome](desktop-m3e-goal.md#outcome)):
+
+- A moved multi-selection packs into the free cells from the drop cell in column-major order: its relative layout is not kept.
+- Own-drag detection is "a drag of ours is running": a parallel drag from another seat would count as own (`shortcut:` in `dnd.rs`). Mark the source's data when multi-seat matters.
+- The own drop's data goes through the compositor (the desktop reads its own source's pipe), not straight from the running source.
+- The folder highlight goes off and on when the pointer crosses between the layer surface and an icon or label subsurface during a drag: Sway sends a data-device `leave` and `enter`.
 
 ### M4 — File operations (open)
 
@@ -175,7 +184,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M3b | Drop on the empty desktop: copy (or move) dropped `file://` files and folders into the desktop folder without overwrite; the new icon takes the cell under the drop | M3a | [brief](desktop-m3b-goal.md) | done |
 | M3c | Drop on a folder icon: highlight under the pointer during the drag (`Motion`), copy or move into that folder | M3b | [brief](desktop-m3c-goal.md) | done |
 | M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | [brief](desktop-m3d-goal.md) | done |
-| M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | — | open |
+| M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | [brief](desktop-m3e-goal.md) | done |
 
 ## Done when
 
