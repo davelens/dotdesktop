@@ -1681,6 +1681,58 @@ quiet_after "$mark" '^(move |positions saved=|unselect|remove )'
 pixels 160 276 26a269 64 386 000000 64 496 000000 64 606 000000 212 20 $highlight
 tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
 echo "smoke: outputs grow ok"
+
+# Output loss: a closed layer surface is made again on the compositor's choice of output; with
+# no output left the desktop waits for the next one. o5 is still selected.
+out_labels=$((labels > 0 ? 8 : 0))
+# out_icons <step>: exactly 8 icon lines after $mark, o5 in its saved cell.
+out_icons() {
+  local n
+  n=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -c '^icon ' || true)
+  [[ $n -eq 8 ]] || fail "$1: $n 'icon' lines"
+  logged "$mark" "icon x=224 y=24 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=$out_uri/o5.txt"
+}
+# The test client's absolute motion spans the first output, so the menu opens before create_output.
+keys out2 1 rclick:700:300
+after "$mark" '^menu configure ' || fail "outputs loss: no 'menu configure'"
+swaymsg -s "$SWAYSOCK" create_output >/dev/null
+for _ in $(seq 100); do
+  [[ $(swaymsg -s "$SWAYSOCK" -t get_outputs) == *HEADLESS-2* ]] && break
+  sleep 0.1
+done
+[[ $(swaymsg -s "$SWAYSOCK" -t get_outputs) == *HEADLESS-2* ]] || fail "outputs loss: no HEADLESS-2"
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" output HEADLESS-1 unplug >/dev/null
+after "$mark" '^configured 1920x1080$' || fail "outputs loss: no 'configured 1920x1080'"
+in_order "$mark" "layer closed" "menu close reason=layer" "layer new" \
+  "icons=8 rasters=1 labels=$out_labels" "configured 1920x1080"
+out_icons "outputs loss"
+quiet_after "$mark" '^(positions saved=|remove |layer wait)'
+kill -0 "$desk_pid" || fail "outputs loss: the desktop exited"
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "outputs loss: positions file changed"
+pixels 256 56 26a269 160 276 26a269 64 386 000000 212 20 000000
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: outputs loss ok"
+
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" output HEADLESS-2 unplug >/dev/null
+after "$mark" '^layer wait$' || fail "outputs none: no 'layer wait'"
+in_order "$mark" "layer closed" "layer new" "layer closed" "layer wait"
+quiet_after "$mark" '^(icon |configured |positions saved=)'
+kill -0 "$desk_pid" || fail "outputs none: the desktop exited"
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: outputs none ok"
+
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" create_output >/dev/null
+after "$mark" '^configured 1920x1080$' || fail "outputs back: no 'configured 1920x1080'"
+in_order "$mark" "layer new" "icons=8 rasters=1 labels=$out_labels" "configured 1920x1080"
+out_icons "outputs back"
+quiet_after "$mark" '^(positions saved=|remove |layer closed)'
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "outputs back: positions file changed"
+pixels 256 56 26a269 160 276 26a269 64 386 000000
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: outputs back ok"
 kill -TERM "$desk_pid"
 status=0
 wait "$desk_pid" || status=$?

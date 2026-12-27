@@ -172,14 +172,14 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let file_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFF35_84E4, &qh)?;
     let folder_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFFE5_A50A, &qh)?;
 
-    let surface = compositor_state.create_surface(&qh);
+    let layer = layer_surface(&layer_shell, &compositor_state, keyboard, &qh);
     let viewporter = match strategy {
         BackgroundStrategy::FullShm => None,
         _ => Some(globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ())?),
     };
     let viewport = viewporter
         .as_ref()
-        .map(|viewporter| viewporter.get_viewport(&surface, &qh, ()));
+        .map(|viewporter| viewporter.get_viewport(layer.wl_surface(), &qh, ()));
     let (buffer, highlight_buffer) = match strategy {
         BackgroundStrategy::SinglePixel => {
             let manager = globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?;
@@ -206,14 +206,6 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         ),
     };
 
-    let layer =
-        layer_shell.create_layer_surface(&qh, surface, Layer::Bottom, Some("dotdesktop"), None);
-    layer.set_anchor(Anchor::all());
-    layer.set_exclusive_zone(0);
-    layer.set_keyboard_interactivity(match keyboard {
-        true => KeyboardInteractivity::OnDemand,
-        false => KeyboardInteractivity::None,
-    });
     // First commit without a buffer asks for the first configure.
     layer.commit();
 
@@ -231,6 +223,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
         shm,
+        layer_shell,
+        keyboard,
         layer,
         viewport,
         buffer,
@@ -261,6 +255,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         edit: None,
         children: Vec::new(),
         configured: false,
+        lost: false,
         probe,
         exit: false,
     };
@@ -308,6 +303,25 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// A full-output layer surface on the compositor's choice of output, not yet committed.
+fn layer_surface(
+    layer_shell: &LayerShell,
+    compositor: &CompositorState,
+    keyboard: bool,
+    qh: &QueueHandle<State>,
+) -> LayerSurface {
+    let surface = compositor.create_surface(qh);
+    let layer =
+        layer_shell.create_layer_surface(qh, surface, Layer::Bottom, Some("dotdesktop"), None);
+    layer.set_anchor(Anchor::all());
+    layer.set_exclusive_zone(0);
+    layer.set_keyboard_interactivity(match keyboard {
+        true => KeyboardInteractivity::OnDemand,
+        false => KeyboardInteractivity::None,
+    });
+    layer
+}
+
 /// Selection highlight colour, premultiplied ARGB: Adwaita accent blue #3584e4 at alpha 0x80.
 const HIGHLIGHT: u32 = 0x801A_4272;
 
@@ -353,6 +367,9 @@ struct State {
     registry_state: RegistryState,
     output_state: OutputState,
     shm: Shm,
+    layer_shell: LayerShell,
+    /// `on_demand` keyboard interactivity of the layer surface.
+    keyboard: bool,
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     buffer: Option<WlBuffer>,
@@ -403,11 +420,26 @@ struct State {
     /// Started apps until they exit; still-running apps are not killed at exit.
     children: Vec<Child>,
     configured: bool,
+    /// The layer surface was closed; set until the first configure of a new one.
+    lost: bool,
     probe: bool,
     exit: bool,
 }
 
 impl State {
+    /// Replaces the layer surface with a new one on the compositor's choice of output.
+    fn new_layer(&mut self, qh: &QueueHandle<Self>) {
+        if let Some(viewport) = self.viewport.take() {
+            viewport.destroy();
+        }
+        // Dropping the old `LayerSurface` destroys its role object, then its `wl_surface`.
+        self.layer = layer_surface(&self.layer_shell, &self.compositor_state, self.keyboard, qh);
+        self.viewport = (self.viewporter.as_ref())
+            .map(|viewporter| viewporter.get_viewport(self.layer.wl_surface(), qh, ()));
+        self.layer.commit();
+        println!("layer new");
+    }
+
     /// A new list of the desktop folder; before the first configure it only replaces `entries`.
     fn update(&mut self, entries: Vec<fileops::Entry>, qh: &QueueHandle<Self>) {
         if !self.configured {
@@ -577,8 +609,34 @@ impl State {
 }
 
 impl LayerShellHandler for State {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.exit = true;
+    /// The output is gone: everything on the old surface goes without a commit on it, and the
+    /// icons are made again at the first configure of a new surface.
+    fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface) {
+        println!("layer closed");
+        self.menu_close("layer");
+        let edit = self.edit.take();
+        if let Some(edit) = &edit {
+            println!("rename cancel uri={}", edit.uri);
+        }
+        self.pointer_reset();
+        let icons = std::mem::take(&mut self.icons);
+        // Before a configure `entries` is the list and there are no icons.
+        if self.configured {
+            self.entries = icons.iter().map(|icon| icon.entry.clone()).collect();
+        }
+        for icon in icons {
+            icon.destroy();
+        }
+        if let Some(edit) = edit {
+            edit.destroy();
+        }
+        match self.configured {
+            true => self.new_layer(qh),
+            // Closed before its first configure: no output is left, so wait for `new_output`.
+            false => println!("layer wait"),
+        }
+        self.configured = false;
+        self.lost = true;
     }
 
     fn configure(
@@ -604,6 +662,7 @@ impl LayerShellHandler for State {
         surface.attach(self.buffer.as_ref(), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         if !self.configured {
+            self.lost = false;
             (self.width, self.height) = (w, h);
             let entries = std::mem::take(&mut self.entries);
             self.sync(entries, qh);
@@ -667,7 +726,11 @@ impl OutputHandler for State {
         &mut self.output_state
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        if self.lost && !self.configured {
+            self.new_layer(qh);
+        }
+    }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 

@@ -116,6 +116,18 @@ impl State {
             .expect("seat and data device events only arrive when Dnd is bound")
     }
 
+    /// Forgets the presses on a closed layer surface and ends a band.
+    pub fn pointer_reset(&mut self) {
+        let Some(dnd) = self.dnd.as_mut() else {
+            return;
+        };
+        dnd.press = None;
+        dnd.last_press = None;
+        if let Some(band) = dnd.band.take() {
+            self.band_end(band);
+        }
+    }
+
     /// The URIs of the running outgoing drag; empty without one.
     pub fn dragged(&self) -> &[String] {
         self.dnd

@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M5b — output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit
+Next: M5c — output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back
 
 ## Ask
 
@@ -204,6 +204,13 @@ Follow-ups (from the [M5a Outcome](desktop-m5a-goal.md#outcome)):
 - No column limit for a narrower output: icons in columns right of the new width stay off-screen (the grid has no last column).
 - The re-layout is not unit-tested apart: it is `positions::place` with an empty saved map (covered by `place_fills_first_free` and `place_skips_bad_saved`); the smoke Outputs block tests the Wayland side.
 
+Follow-ups (from the [M5b Outcome](desktop-m5b-goal.md#outcome)):
+
+- The selection is lost on an output loss: the new icons start unselected. Keep the selected URIs until the next configure when this matters.
+- An open menu, an open edit and a pointer press or band end on an output loss; the edit's text is lost.
+- "No output left" is read from a surface closed before its first configure. A compositor that keeps such a surface without a configure is covered by `new_output` (`lost && !configured`), but this path is not tested: Sway 1.12 closes it at once.
+- A `new_output` while a new surface waits for its first configure (`lost`, not `configured`) makes one more new surface. Harmless (the old one is destroyed), not tested.
+
 ## Slices
 
 | ID | Slice | Depends on | Brief | Status |
@@ -232,7 +239,7 @@ Follow-ups (from the [M5a Outcome](desktop-m5a-goal.md#outcome)):
 | M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | [brief](desktop-m4c-goal.md) | done |
 | M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | [brief](desktop-m4d-goal.md) | done |
 | M5a | Output size: a configure with a new size re-lays out the grid; icons outside it take the first free cells; the selection stays | M4d | [brief](desktop-m5a-goal.md) | done |
-| M5b | Output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit | M5a | — | open |
+| M5b | Output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit | M5a | [brief](desktop-m5b-goal.md) | done |
 | M5c | Output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back | M5b | — | open |
 | M5d | Compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri | M5c | — | open |
 
