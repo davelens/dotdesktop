@@ -1,5 +1,6 @@
 //! File operations shared by the desktop and a future file manager.
 
+pub mod apps;
 pub mod desktop;
 pub mod icons;
 pub mod mime;
@@ -7,12 +8,13 @@ pub mod uri;
 pub mod watch;
 pub mod xdg;
 
+pub use apps::{App, default_app};
 pub use desktop::{Entry, Kind, desktop_dir, list, parse_user_dirs};
 pub use icons::IconTheme;
 pub use mime::MimeDb;
 pub use uri::file_uri;
 pub use watch::Watch;
-pub use xdg::{data_dirs, icon_dirs};
+pub use xdg::{config_dirs, current_desktops, data_dirs, icon_dirs};
 
 #[cfg(test)]
 mod test_util {

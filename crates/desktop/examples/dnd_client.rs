@@ -3,6 +3,8 @@
 //! output position. Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
 //! Receive: `dnd_client --receive <x> <y>` drags from an output position to its own surface and
 //! reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
+//! Click: `dnd_client --click <x> <y> <gap_ms>` clicks twice at an output position, `gap_ms` apart.
+//! Exit: 0 after the clicks, 2 on a setup error.
 
 use std::{
     error::Error,
@@ -78,12 +80,12 @@ const GLOBALS: [&str; 7] = [
 ];
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
-    let Some((mimes, target, uris)) = parse_args(std::env::args().skip(1).collect()) else {
+    let Some((mode, mimes, target, uris)) = parse_args(std::env::args().skip(1).collect()) else {
         eprintln!("usage: dnd_client [--mime <type>] <x> <y> <uri>...");
         eprintln!("       dnd_client --receive <x> <y>");
+        eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         return Ok(ExitCode::from(2));
     };
-    let receive = mimes.is_empty();
 
     let conn = Connection::connect_to_env()?;
     let (globals, mut event_queue) = registry_queue_init::<Client>(&conn)?;
@@ -136,7 +138,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         target,
         conn: conn.clone(),
         qh: qh.clone(),
-        receive,
+        mode,
         tries: 0,
         step: Step::Setup,
         configured: false,
@@ -152,14 +154,34 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::from(client.exit.unwrap_or(2)))
 }
 
-/// Empty MIME types and URIs: receive mode.
-type Args = (Vec<String>, (u32, u32), Vec<String>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Send,
+    Receive,
+    /// Two clicks, this many milliseconds apart.
+    Click(u64),
+}
+
+/// MIME types and URIs are empty in receive and click mode.
+type Args = (Mode, Vec<String>, (u32, u32), Vec<String>);
 
 fn parse_args(mut args: Vec<String>) -> Option<Args> {
     if let [flag, x, y] = args.as_slice()
         && flag == "--receive"
     {
-        return Some((Vec::new(), (x.parse().ok()?, y.parse().ok()?), Vec::new()));
+        let target = (x.parse().ok()?, y.parse().ok()?);
+        return Some((Mode::Receive, Vec::new(), target, Vec::new()));
+    }
+    if let [flag, x, y, gap] = args.as_slice()
+        && flag == "--click"
+    {
+        let target = (x.parse().ok()?, y.parse().ok()?);
+        return Some((
+            Mode::Click(gap.parse().ok()?),
+            Vec::new(),
+            target,
+            Vec::new(),
+        ));
     }
     let mimes = if args.first().map(String::as_str) == Some("--mime") {
         let mime = args.get(1)?.clone();
@@ -174,7 +196,12 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
     if uris.is_empty() {
         return None;
     }
-    Some((mimes, (x.parse().ok()?, y.parse().ok()?), uris.to_vec()))
+    Some((
+        Mode::Send,
+        mimes,
+        (x.parse().ok()?, y.parse().ok()?),
+        uris.to_vec(),
+    ))
 }
 
 /// Each step waits for the event that it names.
@@ -201,6 +228,10 @@ enum Step {
     DragEnter,
     /// Receive: `drop` on the client surface.
     Drop,
+    /// Click: the sync after the motion to the click position.
+    ClickSync,
+    /// Click: the sync after the clicks.
+    ClickedSync,
 }
 
 struct Client {
@@ -221,7 +252,7 @@ struct Client {
     target: (u32, u32),
     conn: Connection,
     qh: QueueHandle<Client>,
-    receive: bool,
+    mode: Mode,
     /// Receive: motions to the client surface so far.
     tries: u32,
     step: Step,
@@ -254,18 +285,31 @@ impl Client {
         self.vpointer.frame();
     }
 
+    fn click(&self) {
+        self.button(ButtonState::Pressed);
+        self.button(ButtonState::Released);
+    }
+
     fn start(&mut self) {
         let ready = self.configured && self.pointer.is_some() && self.extent().is_some();
         if self.step != Step::Setup || !ready {
             return;
         }
-        if self.receive {
-            self.step = Step::SourceSync;
-            self.move_to(self.target);
-            self.sync();
-        } else {
-            self.step = Step::Enter;
-            self.move_to((SIZE / 2, SIZE / 2));
+        match self.mode {
+            Mode::Receive => {
+                self.step = Step::SourceSync;
+                self.move_to(self.target);
+                self.sync();
+            }
+            Mode::Click(_) => {
+                self.step = Step::ClickSync;
+                self.move_to(self.target);
+                self.sync();
+            }
+            Mode::Send => {
+                self.step = Step::Enter;
+                self.move_to((SIZE / 2, SIZE / 2));
+            }
         }
     }
 
@@ -400,6 +444,28 @@ impl Dispatch<WlCallback, ()> for Client {
                 client.step = Step::PressSync;
                 client.button(ButtonState::Pressed);
                 client.sync();
+            }
+            Step::ClickSync => {
+                let Mode::Click(gap) = client.mode else {
+                    return;
+                };
+                // As before the receive press: the new virtual pointer must reach the desktop first.
+                sleep(Duration::from_millis(50));
+                client.click();
+                // Flushed so that the gap also passes between the clicks at the compositor.
+                if let Err(e) = client.conn.flush() {
+                    eprintln!("client: flush error {e}");
+                    client.exit = Some(2);
+                    return;
+                }
+                sleep(Duration::from_millis(gap));
+                client.click();
+                client.step = Step::ClickedSync;
+                client.sync();
+            }
+            Step::ClickedSync => {
+                println!("client clicked");
+                client.exit = Some(0);
             }
             Step::PressSync => {
                 client.step = Step::DragEnter;

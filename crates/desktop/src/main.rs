@@ -1,6 +1,7 @@
 mod dnd;
 mod icon;
 mod label;
+mod open;
 mod platform;
 mod raster;
 
@@ -9,7 +10,7 @@ use std::{
     error::Error,
     fs,
     path::PathBuf,
-    process::ExitCode,
+    process::{Child, ExitCode},
 };
 
 use calloop::{
@@ -65,8 +66,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         return Ok(ExitCode::from(2));
     };
     let desktop = std::path::absolute(desktop)?;
-    // Created first: it blocks SIGINT/SIGTERM so that they arrive through the event loop.
-    let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
+    // Created first: it blocks the signals so that they arrive through the event loop.
+    let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM, Signal::SIGCHLD])?;
 
     let conn = Connection::connect_to_env()?;
     let (globals, event_queue) = registry_queue_init::<State>(&conn)?;
@@ -186,6 +187,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         font,
         icons: Vec::new(),
         dnd,
+        children: Vec::new(),
         configured: false,
         probe,
         exit: false,
@@ -196,7 +198,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         .map_err(|e| e.error)?;
     event_loop
         .handle()
-        .insert_source(signals, |_, _, state| state.exit = true)
+        .insert_source(signals, |event, _, state| match event.signal() {
+            Signal::SIGCHLD => state.reap(),
+            _ => state.exit = true,
+        })
         .map_err(|e| e.error)?;
     if let Some(watch) = watch {
         let qh = qh.clone();
@@ -294,6 +299,8 @@ struct State {
     icons: Vec<icon::DesktopIcon>,
     /// Drop target and drag source; `None` when the compositor lacks `wl_data_device_manager`.
     dnd: Option<dnd::Dnd>,
+    /// Started apps until they exit; still-running apps are not killed at exit.
+    children: Vec<Child>,
     configured: bool,
     probe: bool,
     exit: bool,

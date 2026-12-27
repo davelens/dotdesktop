@@ -1,5 +1,6 @@
 //! Drag and drop spike: logs incoming drags and reads `text/uri-list`, and drags the URI of an
-//! icon of the icon grid out. The dnd core replaces it in M3.
+//! icon of the icon grid out after a motion past the drag threshold. A double-click on an icon
+//! opens its entry. The dnd core replaces it in M3.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -42,6 +43,10 @@ pub struct Dnd {
     source: Option<(DragSource, String)>,
     /// Last `action` of the outgoing drag, to log only changes.
     source_action: Option<DndAction>,
+    /// The left press that a motion past the threshold turns into a drag.
+    press: Option<Press>,
+    /// Pointer, icon surface and time of the last left press on an icon, for double-clicks.
+    last_press: Option<((WlPointer, WlSurface), u32)>,
     loop_handle: LoopHandle<'static, State>,
 }
 
@@ -65,6 +70,8 @@ impl Dnd {
             action: None,
             source: None,
             source_action: None,
+            press: None,
+            last_press: None,
             loop_handle,
         })
     }
@@ -305,6 +312,30 @@ impl Dnd {
     }
 }
 
+/// A left press on an icon, until the release or the drag start.
+struct Press {
+    pointer: WlPointer,
+    /// The pressed surface (icon or label): it holds the implicit grab.
+    surface: WlSurface,
+    serial: u32,
+    position: (f64, f64),
+    uri: String,
+}
+
+/// Motion past this many pixels on either axis after a press starts a drag (GTK's default).
+const DRAG_THRESHOLD: f64 = 8.0;
+/// Two presses within this many milliseconds are a double-click (GTK's default).
+const DOUBLE_CLICK_MS: u32 = 400;
+
+pub fn past_drag_threshold(start: (f64, f64), pos: (f64, f64)) -> bool {
+    (pos.0 - start.0).abs() > DRAG_THRESHOLD || (pos.1 - start.1).abs() > DRAG_THRESHOLD
+}
+
+/// `last` is the key and time of the previous press.
+pub fn is_double_click<K: PartialEq>(last: Option<(K, u32)>, key: &K, time: u32) -> bool {
+    last.is_some_and(|(k, t)| &k == key && time.wrapping_sub(t) <= DOUBLE_CLICK_MS)
+}
+
 impl PointerHandler for State {
     fn pointer_frame(
         &mut self,
@@ -314,41 +345,81 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for event in events {
-            let PointerEventKind::Press {
-                button: BTN_LEFT,
-                serial,
-                ..
-            } = event.kind
-            else {
-                continue;
-            };
-            let Some(icon) = self.icons.iter().find(|icon| {
-                icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
-            }) else {
-                continue;
-            };
-            // The origin must be the pressed surface: it holds the implicit grab.
-            let (surface, uri) = (event.surface.clone(), icon.uri.clone());
-            let dnd = self.dnd();
-            if dnd.source.is_some() {
-                continue;
+            match event.kind {
+                PointerEventKind::Press {
+                    button: BTN_LEFT,
+                    serial,
+                    time,
+                } => {
+                    let Some(icon) = self.icons.iter().find(|icon| {
+                        icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
+                    }) else {
+                        continue;
+                    };
+                    let key = (pointer.clone(), icon.surface.clone());
+                    let (entry, uri) = (icon.entry.clone(), icon.uri.clone());
+                    let dnd = self.dnd();
+                    if is_double_click(dnd.last_press.take(), &key, time) {
+                        dnd.press = None;
+                        self.open(&entry, &uri);
+                        continue;
+                    }
+                    dnd.last_press = Some((key, time));
+                    dnd.press = Some(Press {
+                        pointer: pointer.clone(),
+                        surface: event.surface.clone(),
+                        serial,
+                        position: event.position,
+                        uri,
+                    });
+                }
+                PointerEventKind::Release {
+                    button: BTN_LEFT, ..
+                } => {
+                    let dnd = self.dnd();
+                    if dnd.press.as_ref().is_some_and(|p| &p.pointer == pointer) {
+                        dnd.press = None;
+                    }
+                }
+                PointerEventKind::Motion { .. } => {
+                    let dnd = self.dnd();
+                    let Some(press) = dnd.press.take_if(|p| {
+                        &p.pointer == pointer
+                            && p.surface == event.surface
+                            && past_drag_threshold(p.position, event.position)
+                    }) else {
+                        continue;
+                    };
+                    dnd.last_press = None;
+                    dnd.start_drag(qh, pointer, press);
+                }
+                _ => {}
             }
-            let Some(device) = dnd
-                .devices
-                .iter()
-                .find(|d| Some(d.data().seat()) == pointer_seat(pointer))
-            else {
-                continue;
-            };
-            // The actions are set only here: `DragSource::set_actions` sends the request twice.
-            let source = dnd
-                .manager
-                .create_drag_and_drop_source(qh, [URI_LIST], DndAction::Copy);
-            source.start_drag(device, &surface, None, serial);
-            println!("dnd source start uri={uri}");
-            dnd.source = Some((source, uri));
-            dnd.source_action = None;
         }
+    }
+}
+
+impl Dnd {
+    fn start_drag(&mut self, qh: &QueueHandle<State>, pointer: &WlPointer, press: Press) {
+        if self.source.is_some() {
+            return;
+        }
+        let Some(device) = self
+            .devices
+            .iter()
+            .find(|d| Some(d.data().seat()) == pointer_seat(pointer))
+        else {
+            return;
+        };
+        // The actions are set only here: `DragSource::set_actions` sends the request twice.
+        let source = self
+            .manager
+            .create_drag_and_drop_source(qh, [URI_LIST], DndAction::Copy);
+        // The origin must be the pressed surface: it holds the implicit grab.
+        source.start_drag(device, &press.surface, None, press.serial);
+        println!("dnd source start uri={}", press.uri);
+        self.source = Some((source, press.uri));
+        self.source_action = None;
     }
 }
 
@@ -459,6 +530,26 @@ mod tests {
     #[test]
     fn actions_copy_move() {
         assert_eq!(actions(DndAction::Copy | DndAction::Move), "copy,move");
+    }
+
+    #[test]
+    fn drag_threshold_is_8_px_exact() {
+        assert!(!past_drag_threshold((10.0, 10.0), (18.0, 10.0)));
+        assert!(past_drag_threshold((10.0, 10.0), (19.0, 10.0)));
+        assert!(!past_drag_threshold((10.0, 10.0), (10.0, 2.0)));
+        assert!(past_drag_threshold((10.0, 10.0), (10.0, 1.0)));
+        assert!(past_drag_threshold((10.0, 10.0), (1.0, 10.0)));
+        assert!(!past_drag_threshold((10.0, 10.0), (2.0, 18.0)));
+    }
+
+    #[test]
+    fn double_click_same_key_within_400_ms() {
+        assert!(is_double_click(Some(("a", 1000)), &"a", 1400));
+        assert!(!is_double_click(Some(("a", 1000)), &"a", 1401));
+        assert!(!is_double_click(Some(("b", 1000)), &"a", 1100));
+        assert!(!is_double_click(None, &"a", 1100));
+        assert!(!is_double_click(Some(("a", 1000)), &"a", 999));
+        assert!(is_double_click(Some(("a", u32::MAX - 100)), &"a", 100));
     }
 
     #[test]

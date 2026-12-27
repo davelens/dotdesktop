@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M1e — double-click opens files
+Next: M1f — double-click opens folders
 
 ## Ask
 
@@ -41,7 +41,7 @@ Workspace, `bin/check`, platform detection, transparent layer surface, drag and 
 
 ### M1 — Icon grid (open)
 
-`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b (done), M1c (done), M1d (done), M1e, M1f.
+`fileops`: desktop folder, listing, inotify, MIME, icon theme. Icon subsurfaces with labels. Double-click opens files (mimeapps) and folders (`org.freedesktop.FileManager1`). Accept: `bin/check` exit 0 with a smoke test on a fixture desktop folder. Slices: M1a (done), M1b (done), M1c (done), M1d (done), M1e (done), M1f.
 
 Follow-ups (from the [M1b Outcome](desktop-m1b-goal.md#outcome)):
 
@@ -58,6 +58,15 @@ Follow-ups (from the [M1d Outcome](desktop-m1d-goal.md#outcome)):
 - No debounce: each wakeup lists the folder once. Coalesce bursts when large copies into the desktop folder show lag.
 - Rasters stay cached after their last icon is removed. Free them when many MIME types come and go.
 - A sync with new entries reads the 760 KB font file again; glibc keeps the freed buffer in its heap (dynamic mmap threshold), so `rss_kb` grows by about 700 KB once after the first change (9252 → 9960, heap 144 → 852 KB). Map the font file (`mmap`) or keep the font when this matters.
+
+Follow-ups (from the [M1e Outcome](desktop-m1e-goal.md#outcome)):
+
+- No MIME subclass walk: `text/x-csrc` does not fall back to `text/plain`. Load the shared-mime-info `subclasses` file when files without their own handler must open.
+- `Terminal=true` entries are skipped. Add a terminal lookup when terminal apps must open files.
+- No startup notification and no `XDG_ACTIVATION_TOKEN`: a new window may not get focus. Pass an xdg-activation token when that matters.
+- `TryExec` is ignored: an entry whose program is missing is chosen and its spawn fails with a warning. Check `TryExec` when that matters.
+- `DBusActivatable=true` entries start through `Exec`, not D-Bus `org.freedesktop.Application.Open`. Activate them over D-Bus when an app needs it.
+- Double-clicks use the pointer that the data device binds: without `wl_data_device_manager` there is no pointer and no double-click. Bind the pointer without the data device when such a compositor matters.
 
 ### M2 — Interaction (open)
 
@@ -91,7 +100,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M1b | MIME type per entry (shared-mime-info globs, `inode/directory`) and theme icons (hicolor, Adwaita; PNG and SVG), one shared raster per MIME type and size | M1a | [brief](desktop-m1b-goal.md) | done |
 | M1c | Labels: the file name under the icon in a 96 px wide label subsurface (ab_glyph, fontconfig `sans-serif`) | M1b | [brief](desktop-m1c-goal.md) | done |
 | M1d | inotify watch: create, delete and rename in the desktop folder update the grid | M1c | [brief](desktop-m1d-goal.md) | done |
-| M1e | Double-click on a file opens it through `mimeapps.list` and its `.desktop` entry; fixture smoke test | M1d | — | open |
+| M1e | Double-click on a file opens it through `mimeapps.list` and its `.desktop` entry; fixture smoke test | M1d | [brief](desktop-m1e-goal.md) | done |
 | M1f | Double-click on a folder calls `org.freedesktop.FileManager1.ShowFolders`; private D-Bus smoke test | M1e | — | open |
 
 ## Done when

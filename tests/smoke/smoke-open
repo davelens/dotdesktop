@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fixture application of the smoke test: one line with its arguments and blocked signals.
+# Builtins only: the shell blocks signals while it waits for a child, such as a $(...).
+sigblk=
+while read -r key value; do
+  [ "$key" = SigBlk: ] && sigblk=$value
+done <"/proc/$$/status"
+echo "smoke-open argc=$# arg=$1 sigblk=$sigblk"
+exit 0

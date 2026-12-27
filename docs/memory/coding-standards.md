@@ -3,7 +3,7 @@
 ## Toolchain
 
 - Rust 1.100.1, pinned in `rust-toolchain.toml` (installed through mise).
-- Cargo workspace: `crates/desktop` (the layer-shell app) and `crates/fileops` (desktop folder, listing, inotify watch, `file_uri`, MIME lookup and icon theme lookup; shared with a future file manager). Split more only when the file manager work starts.
+- Cargo workspace: `crates/desktop` (the layer-shell app) and `crates/fileops` (desktop folder, listing, inotify watch, `file_uri`, MIME lookup, icon theme lookup, default application lookup (`mimeapps.list`) and `Exec` expansion with the app launch command; shared with a future file manager). Split more only when the file manager work starts.
 
 ## Full check
 

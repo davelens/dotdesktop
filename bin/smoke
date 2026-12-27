@@ -102,9 +102,20 @@ mkdir -p "$tmp/desktop/Folder"
 touch "$tmp/desktop/icon file.txt" "$tmp/desktop/b.txt" "$tmp/desktop/notes.qqq" "$tmp/desktop/.hidden"
 long_name="zebra notes with a file name far too long for two lines.txt"
 touch "$tmp/desktop/$long_name"
-# Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home holds only the
-# fontconfig cache that fc-match may create there.
+# Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home holds the fixture
+# default application and the fontconfig cache that fc-match may create there.
 share=$PWD/tests/smoke/share
+# Fixture default application for text/plain: the only application the main run can start.
+mkdir -p "$tmp/home/.config" "$tmp/home/.local/share/applications"
+printf '[Default Applications]\ntext/plain=missing.desktop;smoke-open.desktop;\n' \
+  >"$tmp/home/.config/mimeapps.list"
+cat >"$tmp/home/.local/share/applications/smoke-open.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Smoke Open
+Exec="$PWD/tests/smoke/smoke-open" %f
+MimeType=text/plain;
+EOF
 
 # -V: the socket name is an INFO log line.
 env -u WAYLAND_DISPLAY -u SWAYSOCK -u DISPLAY \
@@ -161,7 +172,7 @@ else
   echo "smoke: skip system theme check (Adwaita not found)"
 fi
 
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
 expected=(
@@ -350,6 +361,50 @@ pixels 64 606 000000
 syncs "$mark" delete
 echo "smoke: watch delete ok"
 tail -n +$((first + 1)) "$tmp/run.log" | sed -n 's/^\(watch\|icon\|icons=\|label\|move\|remove\)/smoke: run: &/p'
+
+# Open: double-clicks start only the fixture application. The grid is the M1c grid again.
+! grep -q '^open ' "$tmp/run.log" || fail "open line before the open steps"
+mark=$(wc -l <"$tmp/run.log")
+status=0
+timeout 10 "$client" --click 64 276 600 >"$tmp/client5.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "slow clicks: client exit $status"
+grep -qxF "client clicked" "$tmp/client5.log" || fail "slow clicks: no 'client clicked'"
+
+status=0
+timeout 10 "$client" --click 64 276 50 >"$tmp/client6.log" 2>&1 || status=$?
+[[ $status -eq 0 ]] || fail "double-click: client exit $status"
+after "$mark" '^child pid=' || fail "double-click: no 'child pid=' line"
+log=$(tail -n +$((mark + 1)) "$tmp/run.log")
+opened=$(grep -E "^open uri=$icon_uri mime=text/plain app=smoke-open\.desktop pid=[0-9]+\$" <<<"$log" || true)
+[[ $(grep -c . <<<"$opened") -eq 1 ]] || fail "double-click: not one 'open' line: $opened"
+pid=${opened##*pid=}
+[[ $(grep -cxF "smoke-open argc=1 arg=$tmp/desktop/icon file.txt sigblk=0000000000000000" <<<"$log") -eq 1 ]] ||
+  fail "double-click: not one 'smoke-open' line"
+grep -qxF "child pid=$pid exit=0" <<<"$log" || fail "double-click: no 'child pid=$pid exit=0'"
+for _ in $(seq 100); do
+  pgrep -P "$desk_pid" >/dev/null || break
+  sleep 0.1
+done
+! pgrep -P "$desk_pid" >/dev/null || fail "double-click: the desktop still has a child"
+echo "smoke: open file ok"
+
+timeout 10 "$client" --click 64 386 50 >"$tmp/client7.log" 2>&1 || fail "no application: client failed"
+after "$mark" "^open uri=file://$tmp/desktop/notes\.qqq mime=application/octet-stream app=none\$" ||
+  fail "no application: no 'app=none' line"
+echo "smoke: open none ok"
+
+timeout 10 "$client" --click 64 166 50 >"$tmp/client8.log" 2>&1 || fail "folder: client failed"
+after "$mark" "^open skip kind=folder uri=file://$tmp/desktop/Folder\$" || fail "folder: no 'open skip' line"
+echo "smoke: open folder ok"
+
+expected=(
+  "open uri=$icon_uri mime=text/plain app=smoke-open.desktop pid=$pid"
+  "open uri=file://$tmp/desktop/notes.qqq mime=application/octet-stream app=none"
+  "open skip kind=folder uri=file://$tmp/desktop/Folder"
+)
+actual=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep '^open ' || true)
+[[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "open lines differ: $actual"
+tail -n +$((mark + 1)) "$tmp/run.log" | sed -n 's/^\(open \|child \|smoke-open \)/smoke: run: &/p'
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
