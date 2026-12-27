@@ -1,6 +1,8 @@
 //! Smoke-test drag source and drop target, driven by a virtual pointer.
-//! Send: `dnd_client [--move] [--mime <type>] <x> <y> <uri>...` drags URIs from its own layer
-//! surface to an output position; with `--move` the source offers only `move`, else `copy,move`.
+//! Send: `dnd_client [--move] [--mime <type>] [--hold <ms>] [--via <x> <y>]... <x> <y> <uri>...`
+//! drags URIs from its own layer surface to an output position, through the `--via` points in
+//! order, and holds `--hold` ms there before the release; with `--move` the source offers only
+//! `move`, else `copy,move`.
 //! Exit: 0 after `dnd_finished`, 1 after `cancelled`, 2 on a setup error.
 //! Receive: `dnd_client --receive <x> <y>` drags from an output position to its own surface and
 //! reads `text/uri-list`. Exit: 0 after the read, 1 on a failed drag or read, 2 on a setup error.
@@ -110,7 +112,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let Some((mode, mimes, target, uris, points, steps)) =
         parse_args(std::env::args().skip(1).collect())
     else {
-        eprintln!("usage: dnd_client [--move] [--mime <type>] <x> <y> <uri>...");
+        eprintln!(
+            "usage: dnd_client [--move] [--mime <type>] [--hold <ms>] [--via <x> <y>]... <x> <y> <uri>..."
+        );
         eprintln!("       dnd_client --receive <x> <y>");
         eprintln!("       dnd_client --click <x> <y> <gap_ms>");
         eprintln!("       dnd_client --band <hold_ms> <x0> <y0> <x1> <y1> [<x> <y>]...");
@@ -209,8 +213,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    /// The source actions.
-    Send(DndAction),
+    /// The source actions and the hold in milliseconds before the release.
+    Send(DndAction, u64),
     Receive,
     /// Two clicks, this many milliseconds apart.
     Click(u64),
@@ -280,8 +284,8 @@ fn key_step(arg: &str) -> Option<KeyStep> {
     Some(KeyStep::Key(code))
 }
 
-/// MIME types and URIs are empty in receive, click, band and keys mode; the further band points
-/// are empty in the other modes; the key steps are empty outside keys mode.
+/// MIME types and URIs are empty in receive, click, band and keys mode; the points are the
+/// further band points or the send `--via` points; the key steps are empty outside keys mode.
 type Args = (
     Mode,
     Vec<String>,
@@ -351,20 +355,31 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
             Vec::new(),
         ));
     }
-    let actions = match args.first().map(String::as_str) == Some("--move") {
-        true => {
-            args.remove(0);
-            DndAction::Move
+    let mut actions = DndAction::Copy | DndAction::Move;
+    let mut mimes = vec!["text/uri-list".into(), "text/plain;charset=utf-8".into()];
+    let mut hold = 0;
+    let mut via = Vec::new();
+    loop {
+        match args.first().map(String::as_str) {
+            Some("--move") => {
+                actions = DndAction::Move;
+                args.remove(0);
+            }
+            Some("--mime") => {
+                mimes = vec![args.get(1)?.clone()];
+                args.drain(..2);
+            }
+            Some("--hold") => {
+                hold = args.get(1)?.parse().ok()?;
+                args.drain(..2);
+            }
+            Some("--via") => {
+                via.push((args.get(1)?.parse().ok()?, args.get(2)?.parse().ok()?));
+                args.drain(..3);
+            }
+            _ => break,
         }
-        false => DndAction::Copy | DndAction::Move,
-    };
-    let mimes = if args.first().map(String::as_str) == Some("--mime") {
-        let mime = args.get(1)?.clone();
-        args.drain(..2);
-        vec![mime]
-    } else {
-        vec!["text/uri-list".into(), "text/plain;charset=utf-8".into()]
-    };
+    }
     let [x, y, uris @ ..] = args.as_slice() else {
         return None;
     };
@@ -372,11 +387,11 @@ fn parse_args(mut args: Vec<String>) -> Option<Args> {
         return None;
     }
     Some((
-        Mode::Send(actions),
+        Mode::Send(actions, hold),
         mimes,
         (x.parse().ok()?, y.parse().ok()?),
         uris.to_vec(),
-        Vec::new(),
+        via,
         Vec::new(),
     ))
 }
@@ -470,7 +485,7 @@ struct Client {
     mimes: Vec<String>,
     uris: Vec<String>,
     target: (u32, u32),
-    /// Band: the points after `target`.
+    /// Band: the points after `target`; send: the `--via` points before it.
     points: Vec<(u32, u32)>,
     /// Keys: the virtual keyboard and its Control modifier mask.
     keyboard: Option<(ZwpVirtualKeyboardV1, u32)>,
@@ -540,7 +555,7 @@ impl Client {
                 self.step = Step::KeysSync;
                 self.sync();
             }
-            Mode::Send(_) => {
+            Mode::Send(..) => {
                 self.step = Step::Enter;
                 self.move_to((SIZE / 2, SIZE / 2));
             }
@@ -692,7 +707,7 @@ impl PointerHandler for Client {
                     self.button(ButtonState::Pressed);
                 }
                 PointerEventKind::Press { serial, .. } if self.step == Step::Press => {
-                    let Mode::Send(actions) = self.mode else {
+                    let Mode::Send(actions, _) = self.mode else {
                         continue;
                     };
                     // The source's actions are set at creation: `set_actions` may be sent only once.
@@ -725,10 +740,24 @@ impl Dispatch<WlCallback, ()> for Client {
         };
         match client.step {
             Step::DragSync => {
+                // Flushed so that each motion reaches the desktop in its own frame, as the band's.
+                for point in client.points.clone() {
+                    client.move_to(point);
+                    if !client.flush() {
+                        return;
+                    }
+                    sleep(Duration::from_millis(50));
+                }
                 client.step = Step::Target;
                 client.move_to(client.target);
             }
             Step::TargetSync => {
+                if let Mode::Send(_, hold @ 1..) = client.mode {
+                    if !client.flush() {
+                        return;
+                    }
+                    sleep(Duration::from_millis(hold));
+                }
                 client.step = Step::Released;
                 client.button(ButtonState::Released);
             }

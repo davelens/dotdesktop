@@ -12,6 +12,10 @@ pub enum DndEvent {
         actions: DndAction,
         pos: (i32, i32),
     },
+    /// A motion of an accepted incoming drag, layer-surface coordinates.
+    Motion {
+        pos: (i32, i32),
+    },
     /// A leave without a drop.
     Leave,
     Drop {
@@ -37,7 +41,7 @@ pub struct Dropped {
     pos: (i32, i32),
 }
 
-/// No position until M3c's `Motion` needs it: `drop` gets its own.
+/// No position: `motion` and `drop` get their own.
 struct Incoming {
     format: Option<&'static str>,
     action: DndAction,
@@ -92,6 +96,14 @@ impl Core {
             }
             _ => false,
         }
+    }
+
+    /// `None` without an incoming drag with an accepted format.
+    pub fn motion(&self, pos: (i32, i32)) -> Option<DndEvent> {
+        self.incoming
+            .as_ref()
+            .and_then(|incoming| incoming.format)
+            .map(|_| DndEvent::Motion { pos })
     }
 
     pub fn leave(&mut self) -> Option<DndEvent> {
@@ -205,6 +217,18 @@ mod tests {
                 pos: (640, 360)
             })
         );
+    }
+
+    #[test]
+    fn motion_only_for_accepted_offer() {
+        let mut c = core();
+        assert_eq!(c.motion((5, 6)), None);
+        c.enter(&mimes(&["text/plain"]), DndAction::Copy, (1, 2));
+        assert_eq!(c.motion((5, 6)), None);
+        c.enter(&mimes(NAUTILUS), DndAction::Copy, (1, 2));
+        assert_eq!(c.motion((5, 6)), Some(DndEvent::Motion { pos: (5, 6) }));
+        c.drop((0, 0));
+        assert_eq!(c.motion((5, 6)), None);
     }
 
     #[test]

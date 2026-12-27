@@ -1,6 +1,7 @@
 //! Desktop icons: one subsurface per entry of the desktop folder, each in a grid cell
 //! (`positions.rs`). A selected icon has a highlight: a child subsurface below the icon that
-//! covers its grid cell.
+//! covers its grid cell. An icon under an accepted drag that a drop goes into (a folder) has a
+//! drop target highlight, the same subsurface as the selection highlight.
 
 use smithay_client_toolkit::{
     compositor::{CompositorState, Region},
@@ -39,14 +40,60 @@ pub struct DesktopIcon {
     label_parts: Option<(WlSubsurface, WlBuffer)>,
     pub uri: String,
     highlight: Option<Highlight>,
+    target: Option<Highlight>,
 }
 
-/// The selection highlight: a child of the icon surface, with the shared highlight buffer.
+/// The selection or drop target highlight: a child of the icon surface, with the shared
+/// highlight buffer.
 struct Highlight {
     subsurface: WlSubsurface,
     surface: WlSurface,
     /// Scales the 1×1 buffer to the cell; `None` with a cell-size buffer.
     viewport: Option<WpViewport>,
+}
+
+impl Highlight {
+    /// Sync mode: the parent's next commit applies it.
+    fn new(
+        icon: &WlSurface,
+        subcompositor: &SubcompositorState,
+        compositor: &CompositorState,
+        viewporter: Option<&WpViewporter>,
+        buffer: &WlBuffer,
+        qh: &QueueHandle<State>,
+    ) -> Highlight {
+        let (subsurface, surface) = subcompositor.create_subsurface(icon.clone(), qh);
+        subsurface.set_position(-ICON_X, -ICON_Y);
+        subsurface.place_below(icon);
+        let viewport = viewporter.map(|viewporter| {
+            let viewport = viewporter.get_viewport(&surface, qh, ());
+            viewport.set_destination(CELL_W, CELL_H);
+            viewport
+        });
+        surface.attach(Some(buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        // Empty input region: a press on the cell margin goes to the layer surface.
+        match Region::new(compositor) {
+            Ok(region) => surface.set_input_region(Some(region.wl_region())),
+            Err(e) => eprintln!("warning: highlight input region: {e}"),
+        }
+        surface.commit();
+        icon.commit();
+        Highlight {
+            subsurface,
+            surface,
+            viewport,
+        }
+    }
+
+    /// Unmaps the highlight at once; the shared buffer stays.
+    fn destroy(self) {
+        if let Some(viewport) = self.viewport {
+            viewport.destroy();
+        }
+        self.subsurface.destroy();
+        self.surface.destroy();
+    }
 }
 
 impl DesktopIcon {
@@ -91,6 +138,7 @@ impl DesktopIcon {
             label_parts,
             uri,
             highlight: None,
+            target: None,
         }
     }
 
@@ -117,40 +165,49 @@ impl DesktopIcon {
         if self.selected() {
             return;
         }
-        let (subsurface, surface) = subcompositor.create_subsurface(self.surface.clone(), qh);
-        subsurface.set_position(-ICON_X, -ICON_Y);
-        subsurface.place_below(&self.surface);
-        let viewport = viewporter.map(|viewporter| {
-            let viewport = viewporter.get_viewport(&surface, qh, ());
-            viewport.set_destination(CELL_W, CELL_H);
-            viewport
-        });
-        surface.attach(Some(buffer), 0, 0);
-        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        // Empty input region: a press on the cell margin goes to the layer surface.
-        match Region::new(compositor) {
-            Ok(region) => surface.set_input_region(Some(region.wl_region())),
-            Err(e) => eprintln!("warning: highlight input region: {e}"),
-        }
-        surface.commit();
-        self.surface.commit();
-        self.highlight = Some(Highlight {
-            subsurface,
-            surface,
-            viewport,
-        });
+        self.highlight = Some(Highlight::new(
+            &self.surface,
+            subcompositor,
+            compositor,
+            viewporter,
+            buffer,
+            qh,
+        ));
     }
 
     /// Unmaps the highlight at once; the shared buffer stays.
     pub fn unselect(&mut self) {
-        let Some(highlight) = self.highlight.take() else {
-            return;
-        };
-        if let Some(viewport) = highlight.viewport {
-            viewport.destroy();
+        if let Some(highlight) = self.highlight.take() {
+            highlight.destroy();
         }
-        highlight.subsurface.destroy();
-        highlight.surface.destroy();
+    }
+
+    pub fn targeted(&self) -> bool {
+        self.target.is_some()
+    }
+
+    /// Shows or removes the drop target highlight; sync mode: the parent's next commit applies it.
+    pub fn set_target(
+        &mut self,
+        on: bool,
+        subcompositor: &SubcompositorState,
+        compositor: &CompositorState,
+        viewporter: Option<&WpViewporter>,
+        buffer: &WlBuffer,
+        qh: &QueueHandle<State>,
+    ) {
+        if on && !self.targeted() {
+            self.target = Some(Highlight::new(
+                &self.surface,
+                subcompositor,
+                compositor,
+                viewporter,
+                buffer,
+                qh,
+            ));
+        } else if let Some(target) = self.target.take_if(|_| !on) {
+            target.destroy();
+        }
     }
 
     /// Shows `buffer` on the label surface, or the icon's own label for `None`; sync mode: the
@@ -168,6 +225,9 @@ impl DesktopIcon {
     /// Unmaps the icon and its label at once; the shared icon buffer stays.
     pub fn destroy(mut self) {
         self.unselect();
+        if let Some(target) = self.target.take() {
+            target.destroy();
+        }
         if let (Some(label), Some((subsurface, buffer))) = (self.label, self.label_parts) {
             subsurface.destroy();
             label.destroy();

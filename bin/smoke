@@ -15,10 +15,11 @@ desk_pid=
 fm1_pid=
 bus_pid=
 band_pid=
+drop_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $band_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
+  for pid in $band_pid $drop_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -177,6 +178,8 @@ mkdir -p "$tmp/src/dir"
 printf one >"$tmp/src/one.txt"
 printf inner >"$tmp/src/dir/inner.txt"
 printf three >"$tmp/src/three.txt"
+printf four >"$tmp/src/four.txt"
+printf five >"$tmp/src/five.txt"
 # Fixture data folder: MIME globs and a hicolor theme, no Adwaita. $tmp/home holds the fixture
 # default application and the fontconfig cache that fc-match may create there.
 share=$PWD/tests/smoke/share
@@ -933,6 +936,74 @@ quiet_after "$mark" '^(watch entries=|drop copy|drop move)'
 [[ $(cat "$tmp/desktop/one.txt") == one ]] || fail "drop conflict: one.txt changed"
 expect_positions "${drop_lines[@]}"
 echo "smoke: drop conflict ok"
+
+# Drops on folder icons: Folder in (0, 1) (icon (32, 134)), dir in (6, 4) (icon (608, 464), cell
+# (592, 456) - (688, 566)). dir is never selected; (600, 500) is in its cell margin on the layer
+# surface, under the pointer (the headless output draws the cursor there): the pixel checks use
+# (680, 470), in the right margin of the dir cell. (200, 600) is in the empty cell (1, 5).
+mark=$(wc -l <"$tmp/run.log")
+timeout 10 "$client" --hold 3000 --via 200 600 600 500 "file://$tmp/src/four.txt" \
+  >"$tmp/client-drop-hover.log" 2>&1 &
+drop_pid=$!
+after "$mark" "^drop target uri=file://$tmp/desktop/dir\$" || fail "drop folder hover: no target line"
+pixels 680 470 $highlight
+status=0
+wait "$drop_pid" || status=$?
+drop_pid=
+[[ $status -eq 0 ]] || fail "drop folder hover: client exit $status"
+grep -qxF "client finished" "$tmp/client-drop-hover.log" || fail "drop folder hover: no 'client finished'"
+after "$mark" '^dnd finished$' || fail "drop folder hover: no 'dnd finished'"
+expect_dnd "$mark" \
+  "dnd enter mimes=text/uri-list,text/plain;charset=utf-8 source_actions=copy,move" \
+  "dnd event enter formats=text/uri-list source_actions=copy,move x=200 y=600" \
+  "dnd action=copy" \
+  "dnd drop x=600 y=500" \
+  "dnd event drop action=copy x=600 y=500 uris=1" \
+  "dnd uri=file://$tmp/src/four.txt" \
+  "dnd finished"
+logged "$mark" \
+  "drop target uri=file://$tmp/desktop/dir" \
+  "drop copy uri=file://$tmp/src/four.txt to=file://$tmp/desktop/dir/four.txt" \
+  "drop target none"
+quiet_after "$mark" '^(watch entries=|icon |drop move)'
+[[ $(cat "$tmp/desktop/dir/four.txt") == four && -f $tmp/src/four.txt ]] || fail "drop folder hover: files differ"
+expect_positions "${drop_lines[@]}"
+pixels 680 470 000000
+echo_run "$mark"
+echo "smoke: drop folder hover ok"
+
+# The Folder icon subsurface: layer_pos gives (64, 166).
+drop_client folder-move --move 64 166 "file://$tmp/src/five.txt"
+expect_dnd "$mark" \
+  "dnd enter mimes=text/uri-list,text/plain;charset=utf-8 source_actions=move" \
+  "dnd event enter formats=text/uri-list source_actions=move x=64 y=166" \
+  "dnd action=move" \
+  "dnd drop x=64 y=166" \
+  "dnd event drop action=move x=64 y=166 uris=1" \
+  "dnd uri=file://$tmp/src/five.txt" \
+  "dnd finished"
+logged "$mark" \
+  "drop target uri=file://$tmp/desktop/Folder" \
+  "drop move uri=file://$tmp/src/five.txt to=file://$tmp/desktop/Folder/five.txt" \
+  "drop target none"
+quiet_after "$mark" '^(watch entries=|icon |drop copy)'
+[[ ! -e $tmp/src/five.txt && $(cat "$tmp/desktop/Folder/five.txt") == five ]] ||
+  fail "drop folder move: files differ"
+expect_positions "${drop_lines[@]}"
+echo_run "$mark"
+echo "smoke: drop folder move ok"
+
+# The dir icon subsurface: a drop of dir on itself.
+drop_client folder-self 640 496 "file://$tmp/desktop/dir"
+logged "$mark" \
+  "dnd event drop action=copy x=640 y=496 uris=1" \
+  "drop target uri=file://$tmp/desktop/dir" \
+  "warning: drop file://$tmp/desktop/dir: cannot copy a folder into itself" \
+  "drop target none"
+quiet_after "$mark" '^(watch entries=|icon |drop copy|drop move)'
+[[ $(ls -A "$tmp/desktop/dir") == $'four.txt\ninner.txt' ]] || fail "drop folder self: dir changed"
+expect_positions "${drop_lines[@]}"
+echo "smoke: drop folder self ok"
 
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"

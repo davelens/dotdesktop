@@ -1,8 +1,9 @@
 //! Drag and drop in three layers (RUST.md "Layers"): this file is the Wayland side (seat,
 //! pointers, keyboards, data device), `machine.rs` the dnd core that turns its input into
 //! `DndEvent`s, and `State::dnd_event` the desktop handler (`Drop` events go to `drop.rs`, which
-//! copies or moves into the desktop folder). Positions are layer-surface coordinates. A motion past the drag threshold
-//! drags the URI of an icon out; a double-click on an icon opens its entry. Every left press
+//! copies or moves into the folder icon under the drop or the desktop folder). `Motion` and
+//! accepted `Enter` events highlight the folder icon under the pointer (`drop.rs`). Positions are
+//! layer-surface coordinates. A motion past the drag threshold drags the URI of an icon out; a double-click on an icon opens its entry. Every left press
 //! first updates the selection (`State::press_select`); a left drag on the empty desktop is the
 //! rubber band (`select::Band`); a left press with Ctrl on an icon toggles it, with no drag or
 //! double-click. The seat's keyboards (`keys.rs`) live here with the pointers.
@@ -96,22 +97,27 @@ impl State {
     }
 
     /// The desktop handler: one line per event; `drop.rs` copies or moves the URIs of a `Drop`.
-    fn dnd_event(&mut self, event: DndEvent) {
+    fn dnd_event(&mut self, event: DndEvent, qh: &QueueHandle<State>) {
         match event {
             DndEvent::Enter {
                 formats,
                 actions: source_actions,
                 pos: (x, y),
             } => {
-                let formats = match formats.is_empty() {
-                    true => "none".into(),
-                    false => formats.join(","),
+                let accepted = !formats.is_empty();
+                let formats = match accepted {
+                    false => "none".into(),
+                    true => formats.join(","),
                 };
                 println!(
                     "dnd event enter formats={formats} source_actions={} x={x} y={y}",
                     actions(source_actions)
                 );
+                if accepted {
+                    self.drop_hover(Some((x, y)), qh);
+                }
             }
+            DndEvent::Motion { pos } => self.drop_hover(Some(pos), qh),
             DndEvent::Leave => println!("dnd event leave"),
             DndEvent::Drop {
                 transfer,
@@ -183,7 +189,7 @@ impl DataDeviceHandler for State {
     fn enter(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         data_device: &WlDataDevice,
         x: f64,
         y: f64,
@@ -208,27 +214,44 @@ impl DataDeviceHandler for State {
             offer.set_actions(DndAction::empty(), DndAction::empty());
             println!("dnd reject");
         }
-        self.dnd_event(event);
+        self.dnd_event(event, qh);
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, data_device: &WlDataDevice) {
+    fn leave(&mut self, _: &Connection, qh: &QueueHandle<Self>, data_device: &WlDataDevice) {
         // SCTK keeps the offer after a leave only when it was dropped.
         if drag_offer(data_device).is_none() {
             println!("dnd leave");
         }
         if let Some(event) = self.dnd().core.leave() {
-            self.dnd_event(event);
+            self.dnd_event(event, qh);
         }
+        // A leave follows each drop, also one whose read fails: the highlight never stays.
+        self.drop_hover(None, qh);
     }
 
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+    fn motion(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        data_device: &WlDataDevice,
+        x: f64,
+        y: f64,
+    ) {
+        let Some(offer) = drag_offer(data_device) else {
+            return;
+        };
+        let pos = self.layer_pos(&offer.surface, x, y);
+        if let Some(event) = self.dnd().core.motion(pos) {
+            self.dnd_event(event, qh);
+        }
+    }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
 
     fn drop_performed(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         data_device: &WlDataDevice,
     ) {
         let Some(offer) = drag_offer(data_device) else {
@@ -248,6 +271,7 @@ impl DataDeviceHandler for State {
             }
         };
         let reader = offer.clone();
+        let qh = qh.clone();
         let mut bytes = Vec::new();
         let mut dropped = Some(dropped);
         let inserted = self
@@ -263,7 +287,7 @@ impl DataDeviceHandler for State {
                         let mime = dropped.mime;
                         match state.dnd().core.received(dropped, &bytes) {
                             Some(event) => {
-                                state.dnd_event(event);
+                                state.dnd_event(event, &qh);
                                 reader.finish();
                                 println!("dnd finished");
                             }
@@ -605,7 +629,7 @@ impl DataSourceHandler for State {
         println!("dnd source send mime={mime}");
     }
 
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+    fn cancelled(&mut self, _: &Connection, qh: &QueueHandle<Self>, source: &WlDataSource) {
         let dnd = self.dnd();
         // Sway 1.12 also sends `cancelled` after `dnd_finished`, when the source is already gone.
         if dnd
@@ -616,22 +640,22 @@ impl DataSourceHandler for State {
             println!("dnd source cancelled");
             dnd.source = None;
             let event = dnd.core.source_cancelled();
-            self.dnd_event(event);
+            self.dnd_event(event, qh);
         }
     }
 
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+    fn dnd_dropped(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &WlDataSource) {
         println!("dnd source dropped");
         let event = self.dnd().core.source_dropped();
-        self.dnd_event(event);
+        self.dnd_event(event, qh);
     }
 
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+    fn dnd_finished(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &WlDataSource) {
         println!("dnd source finished");
         let dnd = self.dnd();
         dnd.source = None;
         let event = dnd.core.source_finished();
-        self.dnd_event(event);
+        self.dnd_event(event, qh);
     }
 
     fn action(

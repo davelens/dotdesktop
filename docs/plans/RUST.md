@@ -71,7 +71,7 @@ The dnd core emits typed events. Handlers subscribe to them. The core does no fi
 pub enum DndEvent {
     // Incoming drag (another app is the source)
     Enter { formats: Vec<&'static str>, actions: DndAction, pos: (i32, i32) }, // formats empty: rejected
-    // Motion { pos: (i32, i32) },       // from M3c (folder highlight)
+    Motion { pos: (i32, i32) },          // accepted offers only: the folder highlight
     Leave,                               // a leave without a drop
     Drop { transfer: Transfer, action: DndAction, pos: (i32, i32) },
     // Outgoing drag (the desktop is the source)
@@ -87,7 +87,7 @@ pub struct Transfer {
 }
 ```
 
-Positions are layer-surface coordinates rounded to `i32`: `dnd.rs` adds the offset of the icon or label subsurface under the pointer (`State::layer_pos`). The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`). For a `Drop`, `drop.rs` copies (or, when the negotiated action contains `move`, moves) the `file://` entries into the desktop folder without overwrite (`fileops::copy_into`, `move_into`), before `wl_data_offer.finish`.
+Positions are layer-surface coordinates rounded to `i32`: `dnd.rs` adds the offset of the icon or label subsurface under the pointer (`State::layer_pos`). The core (`dnd::machine::Core`) returns the format to accept and the events; the Wayland glue in `dnd.rs` sends the requests and gives the events to the desktop handler (`State::dnd_event`). For a `Drop`, `drop.rs` copies (or, when the negotiated action contains `move`, moves) the `file://` entries without overwrite (`fileops::copy_into`, `move_into`), before `wl_data_offer.finish`: into the folder icon whose grid cell is under the drop, else into the desktop folder. During an accepted drag, `Enter` and `Motion` make `drop.rs` highlight the folder icon whose cell is under the pointer (a second highlight subsurface on the icon); each data-device `leave` removes it.
 
 The desktop handler decides what to do: copy or move into the desktop folder, into a folder icon, or start a `.desktop` launcher with the files.
 
@@ -232,7 +232,7 @@ crates/
     platform/       registry scan, Capabilities, Compositor detection, Quirks
     dnd.rs          Wayland glue (seat, pointers, data device) and the desktop handler
     dnd/machine.rs  dnd core state machine, DndEvent
-    drop.rs         desktop handler: drops on the desktop copy or move into the desktop folder
+    drop.rs         desktop handler: drops copy or move into the folder icon under the drop or the desktop folder; drop target highlight
     ...             surfaces, drawing, input, handlers
   fileops/          shared with the future file manager
     transfer.rs     Transfer, TransferFormat trait, Registry, UriList (a transfer/ folder from M4)

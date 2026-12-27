@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M3c — drop on a folder icon
+Next: M3d — outgoing drag of real icons
 
 ## Ask
 
@@ -128,6 +128,12 @@ Follow-ups (from the [M3b Outcome](desktop-m3b-goal.md#outcome)):
 - The copy or move runs synchronously in the event loop: a large drop freezes the desktop until it ends (`shortcut:` in `drop.rs`).
 - Only local `file://` URIs (empty host or `localhost`); remote URIs need GIO or a portal.
 
+Follow-ups (from the [M3c Outcome](desktop-m3c-goal.md#outcome)):
+
+- The desktop's own drag of a folder icon highlights that folder over its own cell, and a drop there gives the "into itself" warning (M3d and M3e change own drags).
+- No `.desktop` launcher drop target (RUST.md "Layers" names it; no M3 slice has it).
+- No spring-loaded folders: a hover over a folder icon does not open it.
+
 ### M4 — File operations (open)
 
 Clipboard copy, cut and paste with the GNOME clipboard format, trash, context menu as `xdg_popup`. Accept: `bin/check` exit 0. Slices: to be cut.
@@ -161,7 +167,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | [brief](desktop-m2e-goal.md) | done |
 | M3a | dnd core and transfer formats: `fileops::transfer` (`Transfer`, `TransferFormat`, `UriList`, `Registry`), the dnd core emits `DndEvent`s, the desktop handler logs them; no behaviour change | M2e | [brief](desktop-m3a-goal.md) | done |
 | M3b | Drop on the empty desktop: copy (or move) dropped `file://` files and folders into the desktop folder without overwrite; the new icon takes the cell under the drop | M3a | [brief](desktop-m3b-goal.md) | done |
-| M3c | Drop on a folder icon: highlight under the pointer during the drag (`Motion`), copy or move into that folder | M3b | — | open |
+| M3c | Drop on a folder icon: highlight under the pointer during the drag (`Motion`), copy or move into that folder | M3b | [brief](desktop-m3c-goal.md) | done |
 | M3d | Outgoing drag of real icons: all selected URIs, the icon raster as drag icon, `copy` and `move`, non-blocking source write | M3c | — | open |
 | M3e | Move on the desktop: icons dropped on the desktop itself move to the cells under the drop; the user's Nautilus hand check (M3 gate) | M3d | — | open |
 
