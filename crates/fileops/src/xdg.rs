@@ -1,5 +1,5 @@
-//! XDG Base Directory data and config folders, `$XDG_CURRENT_DESKTOP`, and Icon Theme spec base
-//! folders.
+//! XDG Base Directory data, config and state folders, `$XDG_CURRENT_DESKTOP`, and Icon Theme
+//! spec base folders.
 
 use std::path::PathBuf;
 
@@ -42,6 +42,18 @@ pub fn config_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
                 .map(PathBuf::from),
         )
         .collect()
+}
+
+/// `$XDG_STATE_HOME` (else `$HOME/.local/state`); a relative value is ignored.
+pub fn state_home(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("XDG_STATE_HOME")
+        .filter(|v| v.starts_with('/'))
+        .map(PathBuf::from)
+        .or_else(|| {
+            env("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/state"))
+        })
 }
 
 /// `$XDG_CURRENT_DESKTOP` names, ASCII-lowercased, in order.
@@ -133,6 +145,26 @@ mod tests {
         ]);
         assert_eq!(config_dirs(&e)[0], PathBuf::from("/home/u/.config"));
         assert_eq!(current_desktops(&e), ["gnome", "classic"]);
+    }
+
+    #[test]
+    fn state_home_dirs() {
+        let st = |vars: &[(&str, &str)]| state_home(env(vars));
+        assert_eq!(
+            st(&[("HOME", "/home/u")]),
+            Some("/home/u/.local/state".into())
+        );
+        assert_eq!(
+            st(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "/st")]),
+            Some("/st".into())
+        );
+        assert_eq!(
+            st(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "rel")]),
+            Some("/home/u/.local/state".into())
+        );
+        assert_eq!(st(&[("XDG_STATE_HOME", "/st")]), Some("/st".into()));
+        assert_eq!(st(&[]), None);
+        assert_eq!(st(&[("HOME", "")]), None);
     }
 
     #[test]

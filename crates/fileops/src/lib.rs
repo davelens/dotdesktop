@@ -16,7 +16,7 @@ pub use mime::MimeDb;
 pub use rename::rename;
 pub use uri::file_uri;
 pub use watch::Watch;
-pub use xdg::{config_dirs, current_desktops, data_dirs, icon_dirs};
+pub use xdg::{config_dirs, current_desktops, data_dirs, icon_dirs, state_home};
 
 #[cfg(test)]
 mod test_util {

@@ -95,6 +95,14 @@ pixels() {
   done
 }
 
+# The desktop's positions file: HOME="$tmp/home" and XDG_STATE_HOME unset on every start.
+pos_file=$tmp/home/.local/state/dotdesktop/positions
+# expect_positions <line>...: the positions file is exactly the given lines.
+expect_positions() {
+  cmp -s "$pos_file" <(printf '%s\n' "$@") || fail "positions file differs: $(cat "$pos_file" 2>&1)"
+  sed 's/^/smoke: positions: /' "$pos_file"
+}
+
 cargo build --quiet
 cargo build --quiet --examples
 bin=target/debug/dotdesktop
@@ -177,7 +185,7 @@ fi
 
 # The probe reads the real system MIME and icon data, nothing from the real home.
 status=0
-timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
+timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "probe exit $status"
 for line in \
   "compositor=sway" \
@@ -185,9 +193,11 @@ for line in \
   "capability viewporter=yes" \
   "background=SinglePixel" \
   "keyboard=on_demand" \
+  "positions path=$pos_file loaded=0" \
   "configured 1280x720"; do
   grep -qxF "$line" "$tmp/probe.log" || fail "probe lacks '$line'"
 done
+[[ ! -e $tmp/home/.local/state ]] || fail "probe wrote $tmp/home/.local/state"
 sed 's/^/smoke: probe: /' "$tmp/probe.log"
 adwaita=/usr/share/icons/Adwaita/scalable/mimetypes
 if [[ -f /usr/share/icons/Adwaita/index.theme && -f /usr/share/mime/globs2 ]]; then
@@ -212,9 +222,21 @@ if [[ $bus == yes ]]; then
   wait_for "$tmp/fm1.log" '^fm1 ready$' || fail "fm1_service did not start"
 fi
 
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
+# before_configured <log> <line>...: each line is in the log before the 'configured' line.
+before_configured() {
+  local log=$1 conf n
+  shift
+  conf=$(grep -n '^configured ' "$log" | head -n 1 | cut -d: -f1)
+  for line in "$@"; do
+    n=$(grep -nxF "$line" "$log" | head -n 1 | cut -d: -f1)
+    [[ -n $n && $n -lt $conf ]] || fail "$log lacks '$line' before 'configured'"
+  done
+}
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
+before_configured "$tmp/run.log" "positions path=$pos_file loaded=0" "positions saved=5"
+expect_positions "0 0 b.txt" "0 1 Folder" "0 2 icon file.txt" "0 3 notes.qqq" "0 4 $long_name"
 expected=(
   "desktop dir=$tmp/desktop entries=5"
   "icon x=32 y=24 size=64 mime=text/plain icon=$share/icons/hicolor/scalable/mimetypes/text-x-generic.svg uri=file://$tmp/desktop/b.txt"
@@ -243,7 +265,7 @@ if [[ $labels -gt 0 ]]; then
   done
 fi
 [[ $(grep -cxF "watch dir=$tmp/desktop" "$tmp/run.log") -eq 1 ]] || fail "no single 'watch dir=$tmp/desktop' line"
-sed -n 's/^\(desktop\|font\|icon\|icons=\|label\|watch\|move\|remove\)/smoke: run: &/p' "$tmp/run.log"
+sed -n 's/^\(desktop\|font\|icon\|icons=\|label\|watch\|positions\|remove\)/smoke: run: &/p' "$tmp/run.log"
 
 # Pixel check, before the first client covers part of b.txt: icon centres.
 if command -v grim >/dev/null; then
@@ -460,7 +482,7 @@ label_rename=()
 labels6=0
 labels5=0
 if [[ $labels -gt 0 ]]; then
-  label_create=('^label x=16 y=92 w=96 h=[0-9]+ lines=1 elided=no name=apple\.txt$')
+  label_create=('^label x=16 y=642 w=96 h=[0-9]+ lines=1 elided=no name=apple\.txt$')
   label_rename=('^label x=16 y=642 w=96 h=[0-9]+ lines=1 elided=no name=zz\.qqq$')
   labels6=6
   labels5=5
@@ -476,15 +498,13 @@ first=$mark
 touch "$tmp/desktop/apple.txt"
 expect_after "$mark" \
   "watch entries=6" \
-  "icon x=32 y=24 size=64 mime=text/plain icon=$text_icon uri=file://$tmp/desktop/apple.txt" \
+  "icon x=32 y=574 size=64 mime=text/plain icon=$text_icon uri=file://$tmp/desktop/apple.txt" \
   "${label_create[@]}" \
-  "move x=32 y=134 uri=file://$tmp/desktop/b.txt" \
-  "move x=32 y=244 uri=file://$tmp/desktop/Folder" \
-  "move x=32 y=354 uri=$icon_uri" \
-  "move x=32 y=464 uri=file://$tmp/desktop/notes.qqq" \
-  "move x=32 y=574 uri=$long_uri" \
   "icons=6 rasters=2 labels=$labels6"
-pixels 64 56 26a269 64 166 26a269 64 276 c01c28 64 386 26a269 64 496 3584e4 64 606 26a269
+pixels 64 56 26a269 64 166 c01c28 64 276 26a269 64 386 3584e4 64 496 26a269 64 606 26a269
+after "$mark" '^positions saved=6$' || fail "watch create: no 'positions saved=6'"
+start_lines=("0 0 b.txt" "0 1 Folder" "0 2 icon file.txt" "0 3 notes.qqq" "0 4 $long_name")
+expect_positions "${start_lines[@]}" "0 5 apple.txt"
 syncs "$mark" create
 echo "smoke: watch create ok"
 
@@ -493,15 +513,12 @@ mv "$tmp/desktop/apple.txt" "$tmp/desktop/zz.qqq"
 expect_after "$mark" \
   "watch entries=6" \
   "remove uri=file://$tmp/desktop/apple.txt" \
-  "move x=32 y=24 uri=file://$tmp/desktop/b.txt" \
-  "move x=32 y=134 uri=file://$tmp/desktop/Folder" \
-  "move x=32 y=244 uri=$icon_uri" \
-  "move x=32 y=354 uri=file://$tmp/desktop/notes.qqq" \
-  "move x=32 y=464 uri=$long_uri" \
   "icon x=32 y=574 size=64 mime=application/octet-stream icon=none uri=file://$tmp/desktop/zz.qqq" \
   "${label_rename[@]}" \
   "icons=6 rasters=2 labels=$labels6"
 pixels 64 56 26a269 64 166 c01c28 64 276 26a269 64 386 3584e4 64 496 26a269 64 606 3584e4
+after "$mark" '^positions saved=6$' || fail "watch rename: no 'positions saved=6'"
+expect_positions "${start_lines[@]}" "0 5 zz.qqq"
 syncs "$mark" rename
 echo "smoke: watch rename ok"
 
@@ -512,9 +529,11 @@ expect_after "$mark" \
   "remove uri=file://$tmp/desktop/zz.qqq" \
   "icons=5 rasters=2 labels=$labels5"
 pixels 64 606 000000
+after "$mark" '^positions saved=5$' || fail "watch delete: no 'positions saved=5'"
+expect_positions "${start_lines[@]}"
 syncs "$mark" delete
 echo "smoke: watch delete ok"
-tail -n +$((first + 1)) "$tmp/run.log" | sed -n 's/^\(watch\|icon\|icons=\|label\|move\|remove\)/smoke: run: &/p'
+tail -n +$((first + 1)) "$tmp/run.log" | sed -n 's/^\(watch\|icon\|icons=\|label\|positions\|remove\)/smoke: run: &/p'
 
 # Open: double-clicks start only the fixture application. The grid is the M1c grid again.
 ! grep -q '^open ' "$tmp/run.log" || fail "open line before the open steps"
@@ -699,11 +718,109 @@ else
   echo "smoke: skip rename check (fc-match not found)"
 fi
 
+# Positions: kept icons stay in their cells; new entries take a saved cell or the first free one.
+# Each rm, touch and rename acts only in $tmp/desktop; the file is only $pos_file.
+zero_uri=file://$tmp/desktop/0notes.qqq
+if [[ $labels -gt 0 ]]; then first=anotes.qqq; labels4=4; else first=b.txt; labels4=0; fi
+# echo_run <n>: the grid and positions lines after line <n>.
+echo_run() {
+  tail -n +$(($1 + 1)) "$tmp/run.log" | sed -n 's/^\(watch\|icon\|icons=\|label\|positions\|remove\)/smoke: run: &/p'
+}
+
+mark=$(wc -l <"$tmp/run.log")
+rm "$tmp/desktop/icon file.txt"
+expect_after "$mark" "watch entries=4" "remove uri=$icon_uri" "icons=4 rasters=2 labels=$labels4"
+after "$mark" '^positions saved=4$' || fail "positions gap: no 'positions saved=4'"
+expect_positions "0 0 $first" "0 1 Folder" "0 3 notes.qqq" "0 4 $long_name"
+pixels 64 276 000000 64 386 3584e4
+echo_run "$mark"
+echo "smoke: positions gap ok"
+
+mark=$(wc -l <"$tmp/run.log")
+touch "$tmp/desktop/c.txt"
+label_fill=()
+[[ $labels -eq 0 ]] || label_fill=('^label x=16 y=312 w=96 h=[0-9]+ lines=1 elided=no name=c\.txt$')
+expect_after "$mark" "watch entries=5" \
+  "icon x=32 y=244 size=64 mime=text/plain icon=$text_icon uri=file://$tmp/desktop/c.txt" \
+  "${label_fill[@]}" "icons=5 rasters=2 labels=$labels5"
+after "$mark" '^positions saved=5$' || fail "positions fill: no 'positions saved=5'"
+expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 notes.qqq" "0 4 $long_name"
+pixels 64 276 26a269
+echo_run "$mark"
+echo "smoke: positions fill ok"
+
+fourth=notes.qqq
+if [[ $labels -gt 0 ]]; then
+  fourth=0notes.qqq
+  keys 10 9 click:64:386 f2 home type:0 enter
+  expect_sel "positions rename" "select uri=$notes_uri" "selected=1" "key action=rename" \
+    "rename start uri=$notes_uri text=notes.qqq caret=9" "rename edit text=notes.qqq caret=0" \
+    "rename edit text=0notes.qqq caret=1" "rename uri=$notes_uri to=$zero_uri" \
+    "select uri=$zero_uri" "selected=1"
+  expect_after "$mark" "remove uri=$notes_uri" \
+    "icon x=32 y=354 size=64 mime=application/octet-stream icon=none uri=$zero_uri" \
+    '^label x=16 y=422 w=96 h=[0-9]+ lines=1 elided=no name=0notes\.qqq$' \
+    "icons=5 rasters=2 labels=5"
+  after "$mark" '^watch entries=5$' || fail "positions rename: no 'watch entries=5'"
+  # The watch sync ends with its 'icons=' line; a save would come right after it.
+  for _ in $(seq 100); do
+    [[ $(tail -n +$((mark + 1)) "$tmp/run.log" | grep -c '^icons=') -ge 2 ]] && break
+    sleep 0.1
+  done
+  sleep 0.2
+  saves=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -cxF 'positions saved=5' || true)
+  [[ $saves -eq 1 ]] || fail "positions rename: $saves 'positions saved=5' lines"
+  expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 0notes.qqq" "0 4 $long_name"
+  pixels 64 386 3584e4 104 360 $highlight
+  echo_run "$mark"
+  echo "smoke: positions rename ok"
+else
+  echo "smoke: skip positions rename check (fc-match not found)"
+fi
+
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
 status=0
 wait "$desk_pid" || status=$?
 desk_pid=
 [[ $status -eq 0 ]] || fail "exit $status after SIGTERM"
+
+# Restart: d.txt comes while no desktop runs; saved names get their cells, d.txt the first free.
+touch "$tmp/desktop/d.txt"
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
+desk_pid=$!
+wait_for "$tmp/run2.log" '^configured ' || fail "restart: no configure"
+before_configured "$tmp/run2.log" "positions path=$pos_file loaded=5" "positions saved=6"
+txt="size=64 mime=text/plain icon=$text_icon"
+qqq="size=64 mime=application/octet-stream icon=none"
+if [[ $labels -gt 0 ]]; then
+  expected=(
+    "icon x=32 y=354 $qqq uri=$zero_uri"
+    "icon x=32 y=24 $qqq uri=file://$tmp/desktop/anotes.qqq"
+  )
+else
+  expected=("icon x=32 y=24 $txt uri=file://$tmp/desktop/b.txt")
+fi
+expected+=(
+  "icon x=32 y=244 $txt uri=file://$tmp/desktop/c.txt"
+  "icon x=32 y=574 $txt uri=file://$tmp/desktop/d.txt"
+  "icon x=32 y=134 size=64 mime=inode/directory icon=$share/icons/hicolor/48x48/places/folder.png uri=file://$tmp/desktop/Folder"
+)
+[[ $labels -gt 0 ]] || expected+=("icon x=32 y=354 $qqq uri=$notes_uri")
+expected+=(
+  "icon x=32 y=464 $txt uri=$long_uri"
+  "icons=6 rasters=2 labels=$((labels > 0 ? 6 : 0))"
+)
+actual=$(grep -E '^(icon |icons=)' "$tmp/run2.log" || true)
+[[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "restart lines differ: $actual"
+expect_positions "0 0 $first" "0 1 Folder" "0 2 c.txt" "0 3 $fourth" "0 4 $long_name" "0 5 d.txt"
+pixels 64 386 3584e4 64 606 26a269
+sed -n 's/^\(icon\|icons=\|positions\)/smoke: run: &/p' "$tmp/run2.log"
+kill -TERM "$desk_pid"
+status=0
+wait "$desk_pid" || status=$?
+desk_pid=
+[[ $status -eq 0 ]] || fail "restart: exit $status after SIGTERM"
+echo "smoke: positions restart ok"
 
 echo "smoke: ok"

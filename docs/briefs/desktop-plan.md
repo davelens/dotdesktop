@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M2e — saved positions
+Next: M3 — drag and drop (cut into slices first)
 
 ## Ask
 
@@ -74,9 +74,9 @@ Follow-ups (from the [M1f Outcome](desktop-m1f-goal.md#outcome)):
 - `ShowFolders` gets an empty `startup_id`: the file manager window may not get focus. Pass an xdg-activation token when that matters.
 - zbus costs RSS after the first folder double-click (debug `rss_kb` 12512–12708 with the call, 12360 in the run without a bus and with no D-Bus call; the other growth over M1e's 10000–10188 comes with zbus linked in, not measured further). Spawning `dbus-send` or a minimal D-Bus client is the cheaper option when this matters.
 
-### M2 — Interaction (open)
+### M2 — Interaction (done)
 
-Selection, rubber band, keyboard navigation, rename, saved positions. Accept: `bin/check` exit 0. Slices: M2a, M2b, M2c, M2d, M2e (cut in the [M2a brief](desktop-m2a-goal.md#slicing), approved by delegation (user AFK)).
+Selection, rubber band, keyboard navigation, rename, saved positions. Accept: `bin/check` exit 0. Slices: M2a (done), M2b (done), M2c (done), M2d (done), M2e (done) (cut in the [M2a brief](desktop-m2a-goal.md#slicing), approved by delegation (user AFK)). Evidence: [M2e Outcome](desktop-m2e-goal.md#outcome); RSS `rss_kb=14136`–`14368` (debug build) after the positions steps in headless Sway.
 
 Follow-ups (from the [M2a Outcome](desktop-m2a-goal.md#outcome)):
 
@@ -108,6 +108,13 @@ Follow-ups (from the [M2d Outcome](desktop-m2d-goal.md#outcome)):
 - No `RENAME_NOREPLACE` fallback: on a filesystem without it, rename gives an error (`EINVAL`) and the edit stays open.
 - No batch rename: F2 with more than one selected icon does nothing (`rename skip`).
 - The font bytes are freed after an edit, but glibc keeps them in the heap after its dynamic mmap threshold has risen (the first font free in `sync`): `rss_kb` 13920 – 14796 against 13244 – 13384 in M2c. Map the font file (file-backed pages) instead of a heap read when the memory matters.
+
+Follow-ups (from the [M2e Outcome](desktop-m2e-goal.md#outcome)):
+
+- External renames (`mv`, Nautilus) take the first free cell: the watch reports only an event count, no inotify `MOVED_FROM` / `MOVED_TO` cookie match. Only F2 keeps the cell. Match the cookies in `Watch` when this matters.
+- The key is the lossy UTF-8 file name: two non-UTF-8 names that give the same lossy string share one saved cell.
+- One grid from the first configure's height: a saved row outside a shorter grid falls back to the first free cell (M5 brings output changes).
+- No icon moves until M3 (move on the desktop) or M5 (output changes): kept icons never leave their cell.
 
 ### M3 — Drag and drop (open)
 
@@ -143,7 +150,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M2b | Rubber band: a left press and drag on the empty desktop shows one rectangle subsurface (destroyed after) and selects the icons it touches; a press on an icon of a multi-selection keeps it | M2a | [brief](desktop-m2b-goal.md) | done |
 | M2c | Keyboard: layer keyboard interactivity `on_demand`; arrow keys move the selection, Enter opens, Escape clears, Ctrl+A selects all, Ctrl+click toggles; test client with `zwp_virtual_keyboard_v1` | M2b | [brief](desktop-m2c-goal.md) | done |
 | M2d | Rename: F2 on one selected icon edits its label in place; Enter renames the file in the desktop folder without overwrite, Escape cancels; no IME | M2c | [brief](desktop-m2d-goal.md) | done |
-| M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | — | open |
+| M2e | Saved positions: `$XDG_STATE_HOME/dotdesktop/positions` keyed by file name; icons keep their cell across folder changes and renames, new entries take the first free cell | M2d | [brief](desktop-m2e-goal.md) | done |
 
 ## Done when
 

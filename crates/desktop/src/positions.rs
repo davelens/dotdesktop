@@ -1,0 +1,157 @@
+//! Saved grid cells, keyed by file name (the lossy UTF-8 `Entry::name`). The file has one line
+//! per icon, `<column> <row> <name>`, sorted by cell; in the name `\` is `\\` and a newline is
+//! `\n`. New entries take their saved cell when it is free and inside the grid, then (second pass)
+//! the first free cell in column-major order, so an unsaved name cannot take a later name's cell.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::Path,
+};
+
+/// (column, row), column-major.
+pub type Cell = (u32, u32);
+
+pub fn parse(text: &str) -> HashMap<String, Cell> {
+    text.split('\n')
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let column = parts.next()?.parse().ok()?;
+            let row = parts.next()?.parse().ok()?;
+            let name = unescape(parts.next()?).filter(|n| !n.is_empty())?;
+            Some((name, (column, row)))
+        })
+        .collect()
+}
+
+fn unescape(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next()? {
+                '\\' => '\\',
+                'n' => '\n',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
+}
+
+pub fn format(cells: &HashMap<String, Cell>) -> String {
+    let mut lines: Vec<(&Cell, &String)> = cells.iter().map(|(n, c)| (c, n)).collect();
+    lines.sort();
+    lines
+        .into_iter()
+        .map(|((column, row), name)| {
+            let name = name.replace('\\', "\\\\").replace('\n', "\\n");
+            format!("{column} {row} {name}\n")
+        })
+        .collect()
+}
+
+/// The cells of new entries, in `names` order; `taken` holds the cells of kept icons.
+pub fn place(
+    names: &[&str],
+    saved: &HashMap<String, Cell>,
+    taken: &HashSet<Cell>,
+    rows: u32,
+) -> Vec<Cell> {
+    let mut given: HashSet<Cell> = HashSet::new();
+    let mut cells: Vec<Option<Cell>> = names
+        .iter()
+        .map(|name| {
+            let cell = *saved.get(*name)?;
+            (cell.1 < rows && !taken.contains(&cell) && given.insert(cell)).then_some(cell)
+        })
+        .collect();
+    let mut free = (0..).flat_map(|column| (0..rows).map(move |row| (column, row)));
+    for cell in cells.iter_mut().filter(|c| c.is_none()) {
+        *cell = free.find(|c| !taken.contains(c) && !given.contains(c));
+    }
+    cells.into_iter().flatten().collect()
+}
+
+/// An empty map when the file does not exist yet.
+pub fn load(path: &Path) -> io::Result<HashMap<String, Cell>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(parse(&text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a temporary file and renames it over `path`: a crash never leaves a half-written file.
+pub fn save(path: &Path, cells: &HashMap<String, Cell>) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    fs::write(&tmp, format(cells))?;
+    fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{Cell, format, parse, place};
+
+    fn map(items: &[(&str, Cell)]) -> HashMap<String, Cell> {
+        items.iter().map(|(n, c)| (n.to_string(), *c)).collect()
+    }
+
+    #[test]
+    fn place_fills_first_free() {
+        let taken = HashSet::from([(0, 0), (0, 2)]);
+        assert_eq!(
+            place(&["a", "b", "c"], &HashMap::new(), &taken, 3),
+            [(0, 1), (1, 0), (1, 1)]
+        );
+    }
+
+    #[test]
+    fn place_saved_first() {
+        let saved = map(&[("b", (0, 0))]);
+        assert_eq!(
+            place(&["a", "b"], &saved, &HashSet::new(), 3),
+            [(0, 1), (0, 0)]
+        );
+    }
+
+    #[test]
+    fn place_skips_bad_saved() {
+        let saved = map(&[("a", (0, 0)), ("b", (0, 0)), ("c", (0, 5))]);
+        let taken = HashSet::from([(0, 1)]);
+        assert_eq!(
+            place(&["a", "b", "c"], &saved, &taken, 3),
+            [(0, 0), (0, 2), (1, 0)]
+        );
+        let saved = map(&[("a", (0, 1))]);
+        assert_eq!(place(&["a"], &saved, &taken, 3), [(0, 0)]);
+    }
+
+    #[test]
+    fn positions_round_trip() {
+        let cells = map(&[
+            ("b.txt", (0, 0)),
+            ("icon file.txt", (0, 1)),
+            ("back\\slash", (1, 0)),
+            ("two\nlines", (1, 1)),
+            ("cr\r", (0, 1)),
+            ("tab\there", (1, 0)),
+        ]);
+        assert_eq!(parse(&format(&cells)), cells);
+        let cells = map(&[("b.txt", (0, 1)), ("a", (0, 0))]);
+        assert_eq!(format(&cells), "0 0 a\n0 1 b.txt\n");
+    }
+
+    #[test]
+    fn positions_parse_skips_bad_lines() {
+        let text = "0 0 a\n\nx 1 b\n1 2\n1 2 \n1 3 c\\t\n1 4 d\\\n2 0 a b\n0 1 a\n";
+        assert_eq!(parse(text), map(&[("a", (0, 1)), ("a b", (2, 0))]));
+    }
+}

@@ -4,6 +4,7 @@ mod keys;
 mod label;
 mod open;
 mod platform;
+mod positions;
 mod raster;
 mod rename;
 mod select;
@@ -128,6 +129,22 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         desktop.display(),
         entries.len()
     );
+    let positions = fileops::state_home(|key| std::env::var(key).ok())
+        .map(|dir| dir.join("dotdesktop/positions"));
+    let saved = match &positions {
+        Some(path) => {
+            let saved = positions::load(path).unwrap_or_else(|e| {
+                eprintln!("warning: positions {}: {e}", path.display());
+                HashMap::new()
+            });
+            println!("positions path={} loaded={}", path.display(), saved.len());
+            saved
+        }
+        None => {
+            println!("positions none");
+            HashMap::new()
+        }
+    };
     let watch = fileops::Watch::new(&desktop)
         .inspect(|_| println!("watch dir={}", desktop.display()))
         .map_err(|e| eprintln!("warning: watch {}: {e}", desktop.display()))
@@ -216,6 +233,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         desktop,
         height: 0,
         entries,
+        positions,
+        saved,
         rasters: HashMap::new(),
         mime_db,
         theme,
@@ -335,6 +354,10 @@ struct State {
     height: u32,
     /// Desktop folder entries, turned into `icons` at the first configure.
     entries: Vec<fileops::Entry>,
+    /// The positions file; `None` without `HOME` and `XDG_STATE_HOME`.
+    positions: Option<PathBuf>,
+    /// The cells in the positions file (or of the icons, after a failed write).
+    saved: HashMap<String, positions::Cell>,
     /// One icon lookup and one raster per MIME type, shared by its icons.
     /// shortcut: rasters stay cached after their last icon is removed; free them when many MIME types come and go
     rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)>,
@@ -367,11 +390,12 @@ impl State {
         }
         println!("watch entries={}", entries.len());
         self.sync(entries, qh);
-        // Sync mode: new icons, positions and removals apply with this commit.
+        // Sync mode: new icons and removals apply with this commit.
         self.layer.commit();
     }
 
-    /// Makes `icons` match `entries`: icons of equal entries stay, others are removed or made.
+    /// Makes `icons` match `entries`: icons of equal entries stay in their cells, others are
+    /// removed or made in placed cells; then saves the cells when they changed.
     fn sync(&mut self, entries: Vec<fileops::Entry>, qh: &QueueHandle<Self>) {
         let wanted: HashSet<&fileops::Entry> = entries.iter().collect();
         let mut kept = HashMap::new();
@@ -405,17 +429,21 @@ impl State {
                 .map_err(|e| eprintln!("warning: font {}: {e}", path.display()))
                 .ok()
         });
+        let taken: HashSet<positions::Cell> = kept.values().map(|icon| icon.cell).collect();
+        let new: Vec<&str> = (entries.iter())
+            .filter(|entry| !kept.contains_key(*entry))
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let mut cells =
+            positions::place(&new, &self.saved, &taken, icon::grid_rows(self.height)).into_iter();
         let surface = self.layer.wl_surface();
-        for (i, entry) in entries.into_iter().enumerate() {
-            let (x, y) = icon::grid_position(i, self.height);
-            if let Some(mut icon) = kept.remove(&entry) {
-                if icon.position != (x, y) {
-                    icon.set_position((x, y));
-                    println!("move x={x} y={y} uri={}", icon.uri);
-                }
+        for entry in entries {
+            if let Some(icon) = kept.remove(&entry) {
                 self.icons.push(icon);
                 continue;
             }
+            let cell = cells.next().expect("one placed cell per new entry");
+            let (x, y) = icon::cell_position(cell);
             let mime = self.mime_db.mime_type(&entry.name, entry.kind);
             let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
                 let path = self
@@ -463,7 +491,7 @@ impl State {
                 &self.subcompositor,
                 surface,
                 entry,
-                (x, y),
+                cell,
                 buffer,
                 label,
                 uri,
@@ -477,6 +505,29 @@ impl State {
             .filter(|icon| icon.label.is_some())
             .count();
         println!("icons={} rasters={made} labels={labels}", self.icons.len());
+        self.save_positions();
+    }
+
+    /// Saves the cells of all icons when they differ from `saved`; never with `--probe`. An
+    /// empty icon list (a failed list or a missing folder) keeps the file.
+    fn save_positions(&mut self) {
+        if self.icons.is_empty() {
+            return;
+        }
+        let cells: HashMap<String, positions::Cell> = (self.icons.iter())
+            .map(|icon| (icon.entry.name.clone(), icon.cell))
+            .collect();
+        if cells == self.saved {
+            return;
+        }
+        self.saved = cells;
+        let Some(path) = self.positions.as_ref().filter(|_| !self.probe) else {
+            return;
+        };
+        match positions::save(path, &self.saved) {
+            Ok(()) => println!("positions saved={}", self.saved.len()),
+            Err(e) => eprintln!("warning: positions {}: {e}", path.display()),
+        }
     }
 }
 

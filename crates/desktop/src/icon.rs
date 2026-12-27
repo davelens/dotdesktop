@@ -1,5 +1,6 @@
-//! Desktop icons: one subsurface per entry of the desktop folder, placed in a grid. A selected
-//! icon has a highlight: a child subsurface below the icon that covers its grid cell.
+//! Desktop icons: one subsurface per entry of the desktop folder, each in a grid cell
+//! (`positions.rs`). A selected icon has a highlight: a child subsurface below the icon that
+//! covers its grid cell.
 
 use smithay_client_toolkit::{
     compositor::{CompositorState, Region},
@@ -13,7 +14,7 @@ use smithay_client_toolkit::{
     subcompositor::SubcompositorState,
 };
 
-use crate::{State, label, select::Rect};
+use crate::{State, label, positions::Cell, select::Rect};
 
 pub const SIZE: u32 = 64;
 pub const CELL_W: i32 = 96;
@@ -27,6 +28,7 @@ pub const LABEL_OFFSET: (i32, i32) = (-ICON_X, SIZE as i32 + 4);
 
 pub struct DesktopIcon {
     pub entry: fileops::Entry,
+    pub cell: Cell,
     pub position: (i32, i32),
     pub surface: WlSurface,
     subsurface: WlSubsurface,
@@ -54,12 +56,13 @@ impl DesktopIcon {
         subcompositor: &SubcompositorState,
         parent: &WlSurface,
         entry: fileops::Entry,
-        (x, y): (i32, i32),
+        cell: Cell,
         buffer: &WlBuffer,
         label: Option<(WlBuffer, u32)>,
         uri: String,
         qh: &QueueHandle<State>,
     ) -> DesktopIcon {
+        let (x, y) = cell_position(cell);
         let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), qh);
         subsurface.set_position(x, y);
         surface.attach(Some(buffer), 0, 0);
@@ -79,6 +82,7 @@ impl DesktopIcon {
         let (label, label_parts) = label.unzip();
         DesktopIcon {
             entry,
+            cell,
             position: (x, y),
             surface,
             subsurface,
@@ -161,12 +165,6 @@ impl DesktopIcon {
         self.surface.commit();
     }
 
-    /// Sync mode: the parent's next commit applies it.
-    pub fn set_position(&mut self, (x, y): (i32, i32)) {
-        self.subsurface.set_position(x, y);
-        self.position = (x, y);
-    }
-
     /// Unmaps the icon and its label at once; the shared icon buffer stays.
     pub fn destroy(mut self) {
         self.unselect();
@@ -198,20 +196,22 @@ pub fn icon_rects((x, y): (i32, i32), label_height: u32) -> [Rect; 2] {
     ]
 }
 
-/// Top-left corner of the icon square of grid cell `index`, column-major, for an output
-/// `height` pixels high.
-pub fn grid_position(index: usize, height: u32) -> (i32, i32) {
-    let rows = (height.saturating_sub(2 * MARGIN as u32) / CELL_H as u32).max(1) as usize;
-    let (column, row) = ((index / rows) as i32, (index % rows) as i32);
+/// Grid rows on an output `height` pixels high; at least 1.
+pub fn grid_rows(height: u32) -> u32 {
+    (height.saturating_sub(2 * MARGIN as u32) / CELL_H as u32).max(1)
+}
+
+/// Top-left corner of the icon square of a grid cell.
+pub fn cell_position((column, row): Cell) -> (i32, i32) {
     (
-        MARGIN + column * CELL_W + ICON_X,
-        MARGIN + row * CELL_H + ICON_Y,
+        MARGIN + column as i32 * CELL_W + ICON_X,
+        MARGIN + row as i32 * CELL_H + ICON_Y,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{grid_position, icon_rects};
+    use super::{cell_position, grid_rows, icon_rects};
     use crate::select::Rect;
 
     #[test]
@@ -242,18 +242,20 @@ mod tests {
 
     #[test]
     fn grid_first_column() {
-        assert_eq!(grid_position(0, 720), (32, 24));
-        assert_eq!(grid_position(1, 720), (32, 134));
-        assert_eq!(grid_position(2, 720), (32, 244));
+        assert_eq!(cell_position((0, 0)), (32, 24));
+        assert_eq!(cell_position((0, 1)), (32, 134));
+        assert_eq!(cell_position((0, 2)), (32, 244));
+        assert_eq!(grid_rows(720), 6);
     }
 
     #[test]
     fn grid_wraps_to_next_column() {
-        assert_eq!(grid_position(6, 720), (128, 24));
+        assert_eq!(cell_position((1, 0)), (128, 24));
     }
 
     #[test]
     fn grid_low_output_has_one_row() {
-        assert_eq!(grid_position(1, 100), (128, 24));
+        assert_eq!(grid_rows(100), 1);
+        assert_eq!(grid_rows(0), 1);
     }
 }

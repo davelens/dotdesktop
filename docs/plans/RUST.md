@@ -216,7 +216,7 @@ Use only standards. Do not use file-manager-specific APIs. A future file manager
 | Desktop folder | `XDG_DESKTOP_DIR` from `~/.config/user-dirs.dirs` |
 | Folder changes | inotify |
 
-Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `~/.local/state/dotdesktop/positions`, keyed by file name.
+Icon positions: Nautilus keeps them in gvfs metadata, which needs gvfs. Store them in `$XDG_STATE_HOME/dotdesktop/positions` (default `~/.local/state/dotdesktop/positions`), keyed by file name: one line per icon, `<column> <row> <name>` (grid cells, `\\` and `\n` escapes in the name). Kept icons stay in their cells; a new entry takes its saved cell when it is free, else the first free cell in column-major order.
 
 ## Workspace layout
 

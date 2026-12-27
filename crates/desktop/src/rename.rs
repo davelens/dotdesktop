@@ -164,6 +164,13 @@ impl State {
                     edit.uri,
                     fileops::file_uri(&new_path)
                 );
+                // The new name gets the old name's cell; the old name stays in `saved`, so the
+                // map that `sync` builds differs and is written.
+                if let (Some(&cell), Some(name)) =
+                    (self.saved.get(&icon.entry.name), new_path.file_name())
+                {
+                    self.saved.insert(name.to_string_lossy().into_owned(), cell);
+                }
                 self.rename_end();
                 // Without waiting for the watch; its later wakeup keeps all icons.
                 let entries = fileops::list(&self.desktop).unwrap_or_else(|e| {
