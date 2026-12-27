@@ -1642,4 +1642,49 @@ desk_pid=
 [[ $status -eq 0 ]] || fail "restart: exit $status after SIGTERM"
 echo "smoke: positions restart ok"
 
+# Outputs: a third desktop on a new folder; a smaller output moves the icons below the last row
+# to the first free cells, a larger one moves nothing back.
+mv "$tmp/run.log" "$tmp/run1.log"
+rm "$pos_file"
+mkdir "$tmp/out"
+touch "$tmp/out/o"{1..8}.txt
+out_uri=file://$tmp/out
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/out" >"$tmp/run.log" 2>&1 &
+desk_pid=$!
+wait_for "$tmp/run.log" '^configured 1280x720$' || fail "outputs: no configure"
+before_configured "$tmp/run.log" "positions path=$pos_file loaded=0" "positions saved=8"
+expect_positions "0 0 o1.txt" "0 1 o2.txt" "0 2 o3.txt" "0 3 o4.txt" "0 4 o5.txt" "0 5 o6.txt" \
+  "1 0 o7.txt" "1 1 o8.txt"
+keys out1 2 click:64:496
+in_order "$mark" "select uri=$out_uri/o5.txt" "selected=1"
+
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" output HEADLESS-1 resolution 1280x400 >/dev/null
+after "$mark" '^positions saved=' || fail "outputs shrink: no 'positions saved=' line"
+in_order "$mark" "resize 1280x400 rows=3" "move uri=$out_uri/o4.txt x=128 y=244" \
+  "move uri=$out_uri/o5.txt x=224 y=24" "move uri=$out_uri/o6.txt x=224 y=134" "positions saved=8"
+moves=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -c '^move ' || true)
+[[ $moves -eq 3 ]] || fail "outputs shrink: $moves 'move' lines"
+quiet_after "$mark" '^(unselect|select |selected=|remove )'
+expect_positions "0 0 o1.txt" "0 1 o2.txt" "0 2 o3.txt" "1 0 o7.txt" "1 1 o8.txt" "1 2 o4.txt" \
+  "2 0 o5.txt" "2 1 o6.txt"
+pixels 160 276 26a269 256 56 26a269 256 166 26a269 64 386 000000 212 20 $highlight
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: outputs shrink ok"
+
+mark=$(wc -l <"$tmp/run.log")
+shrunk=$(cat "$pos_file")
+swaymsg -s "$SWAYSOCK" output HEADLESS-1 resolution 1280x720 >/dev/null
+after "$mark" '^resize 1280x720 rows=6$' || fail "outputs grow: no 'resize' line"
+quiet_after "$mark" '^(move |positions saved=|unselect|remove )'
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "outputs grow: positions file changed"
+pixels 160 276 26a269 64 386 000000 64 496 000000 64 606 000000 212 20 $highlight
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: outputs grow ok"
+kill -TERM "$desk_pid"
+status=0
+wait "$desk_pid" || status=$?
+desk_pid=
+[[ $status -eq 0 ]] || fail "outputs: exit $status after SIGTERM"
+
 echo "smoke: ok"

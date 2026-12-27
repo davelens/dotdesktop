@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M5 — outputs (the user decides the multi-output behavior first)
+Next: M5b — output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit
 
 ## Ask
 
@@ -30,7 +30,7 @@ Next: M5 — outputs (the user decides the multi-output behavior first)
 - The desktop stays transparent above the wallpaper tool (approved by delegation: the RUST.md memory design depends on it; the user did not object).
 - Toolchain pinned to Rust 1.100.1 in `rust-toolchain.toml` (approved by delegation: the installed mise toolchain).
 - RSS is measured and recorded at each milestone, with no upper limit (approved by delegation: no ceiling asked).
-- The multi-output behavior is decided by the user at M5 (approved by delegation).
+- The multi-output behavior is decided by the user at M5 (approved by delegation). Taken at M5 while the user was away: icons on one output, the other outputs show only the wallpaper (approved by delegation (user AFK), reasons and rejected options in the [M5a brief](desktop-m5a-goal.md#decisions); the user can change it at the M5 gate).
 - Hyprland is not in the compositor matrix until it is installed (approved by delegation).
 
 ## Milestones
@@ -113,7 +113,7 @@ Follow-ups (from the [M2e Outcome](desktop-m2e-goal.md#outcome)):
 
 - External renames (`mv`, Nautilus) take the first free cell: the watch reports only an event count, no inotify `MOVED_FROM` / `MOVED_TO` cookie match. Only F2 keeps the cell. Match the cookies in `Watch` when this matters.
 - The key is the lossy UTF-8 file name: two non-UTF-8 names that give the same lossy string share one saved cell.
-- One grid from the first configure's height: a saved row outside a shorter grid falls back to the first free cell (M5 brings output changes).
+- Done in [M5a](desktop-m5a-goal.md): One grid from the first configure's height: a saved row outside a shorter grid falls back to the first free cell (M5 brings output changes). A configure with a new size now re-lays out the grid.
 - No icon moves until M3 (move on the desktop) or M5 (output changes): kept icons never leave their cell. The move on the desktop is done in [M3e](desktop-m3e-goal.md).
 
 ### M3 — Drag and drop (done)
@@ -191,12 +191,18 @@ Follow-ups (from the [M4d Outcome](desktop-m4d-goal.md#outcome)):
 
 ### M5 — Outputs (open)
 
-Multi-output behavior (the user decides first), compositor matrix on each installed compositor. Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: to be cut.
+Multi-output behavior (icons on one output, see Decisions), compositor matrix on each installed compositor (Sway, niri). Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: M5a, M5b, M5c, M5d (cut in the [M5a brief](desktop-m5a-goal.md#slicing), approved by delegation (user AFK)).
 
 Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 
 - Bug: nested niri is detected as `compositor=sway`. `Compositor::detect` checks `SWAYSOCK` first, and the nested niri inherits it from the outer Sway. Possible fix: trust `NIRI_SOCKET` first when its file name contains `.<WAYLAND_DISPLAY>.` (niri names it `niri.<display>.<pid>.sock`).
 - When the compositor quits, the desktop exits with `Error: OtherError(IoError(… BrokenPipe …))`. The connection loss is expected; the message can be cleaner.
+
+Follow-ups (from the [M5a Outcome](desktop-m5a-goal.md#outcome)):
+
+- No move back on a grow: icons moved by a smaller output keep their new cells (and the positions file keeps them) when the output grows again. Keep the pre-shrink cells apart from the file when a temporary smaller output matters.
+- No column limit for a narrower output: icons in columns right of the new width stay off-screen (the grid has no last column).
+- The re-layout is not unit-tested apart: it is `positions::place` with an empty saved map (covered by `place_fills_first_free` and `place_skips_bad_saved`); the smoke Outputs block tests the Wayland side.
 
 ## Slices
 
@@ -225,6 +231,10 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 | M4b | Paste: Ctrl+V copies, or for `cut` moves, the clipboard's `file://` entries into the desktop folder without overwrite; a cut paste clears the selection | M4a | [brief](desktop-m4b-goal.md) | done |
 | M4c | Trash: Delete moves the selected icons to the home trash (FreeDesktop Trash spec, `.trashinfo`) | M4b | [brief](desktop-m4c-goal.md) | done |
 | M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | [brief](desktop-m4d-goal.md) | done |
+| M5a | Output size: a configure with a new size re-lays out the grid; icons outside it take the first free cells; the selection stays | M4d | [brief](desktop-m5a-goal.md) | done |
+| M5b | Output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit | M5a | — | open |
+| M5c | Output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back | M5b | — | open |
+| M5d | Compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri | M5c | — | open |
 
 ## Done when
 

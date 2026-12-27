@@ -241,6 +241,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         file_buffer,
         folder_buffer,
         desktop,
+        width: 0,
         height: 0,
         entries,
         positions,
@@ -365,7 +366,9 @@ struct State {
     file_buffer: WlBuffer,
     folder_buffer: WlBuffer,
     desktop: PathBuf,
-    /// Output height of the first configure: the grid height.
+    /// Output width of the last configure.
+    width: u32,
+    /// Output height of the last configure: the grid height.
     height: u32,
     /// Desktop folder entries, turned into `icons` at the first configure.
     entries: Vec<fileops::Entry>,
@@ -534,6 +537,22 @@ impl State {
         self.save_positions();
     }
 
+    /// Moves the icons below the last grid row to the first free cells, then saves the cells.
+    fn relayout(&mut self) {
+        let rows = icon::grid_rows(self.height);
+        let (inside, outside): (Vec<_>, Vec<_>) =
+            self.icons.iter_mut().partition(|icon| icon.cell.1 < rows);
+        let taken: HashSet<positions::Cell> = inside.iter().map(|icon| icon.cell).collect();
+        let names: Vec<&str> = outside.iter().map(|i| i.entry.name.as_str()).collect();
+        let cells = positions::place(&names, &HashMap::new(), &taken, rows);
+        for (icon, cell) in outside.into_iter().zip(cells) {
+            icon.move_to(cell);
+            let (x, y) = icon.position;
+            println!("move uri={} x={x} y={y}", icon.uri);
+        }
+        self.save_positions();
+    }
+
     /// Saves the cells of all icons when they differ from `saved`; never with `--probe`. An
     /// empty icon list (a failed list or a missing folder) keeps the file.
     fn save_positions(&mut self) {
@@ -585,10 +604,13 @@ impl LayerShellHandler for State {
         surface.attach(self.buffer.as_ref(), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         if !self.configured {
-            // shortcut: layout from the first configure, re-lay out on output changes in M5
-            self.height = h;
+            (self.width, self.height) = (w, h);
             let entries = std::mem::take(&mut self.entries);
             self.sync(entries, qh);
+        } else if (w, h) != (self.width, self.height) {
+            (self.width, self.height) = (w, h);
+            println!("resize {w}x{h} rows={}", icon::grid_rows(h));
+            self.relayout();
         }
         self.layer.commit();
 

@@ -274,7 +274,7 @@ The transfer formats are in `fileops` because the future file manager needs the 
 2. **Interaction.** Selection, rubber band, keyboard navigation, rename (layer-shell keyboard interactivity `on_demand`), saved positions.
 3. **Drag and drop.** dnd core, `DndEvent` hooks, URI list format, desktop handlers. Both directions with Nautilus, move on the desktop, copy and move actions.
 4. **File operations.** Clipboard copy, cut and paste with the GNOME clipboard format. Trash. Context menu as an `xdg_popup` with the layer surface as parent.
-5. **Multi-output.** Behavior depends on open question 2.
+5. **Multi-output.** Icons on one output; the other outputs show only the wallpaper (open question 2). A layer configure with a new output size re-lays out the grid (M5a): icons below the last row take the first free cells.
 
 ## Risks
 
@@ -286,4 +286,4 @@ The transfer formats are in `fileops` because the future file manager needs the 
 ## Open questions
 
 1. Does the desktop draw the wallpaper, or stay transparent above the wallpaper tool? Transparent uses much less memory.
-2. With more than one output: icons on one output or on all outputs?
+2. With more than one output: icons on one output or on all outputs? Answered at M5 (approved by delegation (user AFK), see the M5a brief): icons on one output. The grid re-lays out on a new output size. The user can change this at the M5 gate.
