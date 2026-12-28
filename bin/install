@@ -13,7 +13,10 @@ pkgver=$(sed -n 's/^pkgver=//p' "$pkg/PKGBUILD")
 # makepkg takes a local file with the source's name instead of the download.
 git archive --prefix="dotdesktop-$version/" -o "$pkg/dotdesktop-$version.tar.gz" HEAD
 # The local tarball differs from the GitHub one, so its checksum cannot match.
-(cd "$pkg" && makepkg -sif --skipchecksums)
+# makepkg -i would also install the -debug split package (OPTIONS=(debug) in makepkg.conf).
+cd "$pkg"
+makepkg -sf --skipchecksums
+sudo pacman -U "$(makepkg --packagelist | grep -v -- '-debug-')"
 
 if command -v systemctl >/dev/null; then
   systemctl --user try-restart dotdesktop.service
