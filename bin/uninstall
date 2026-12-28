@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Removes the Arch package that bin/install (or a repository) installed. User data stays:
+# the desktop folder and ~/.local/state/dotdesktop.
+set -euo pipefail
+
+command -v pacman >/dev/null || { echo "uninstall: pacman not found (Arch only)" >&2; exit 1; }
+mapfile -t pkgs < <(pacman -Qq dotdesktop dotdesktop-debug dotdesktop-git dotdesktop-git-debug 2>/dev/null || true)
+if [[ ${#pkgs[@]} -eq 0 ]]; then
+  echo "uninstall: dotdesktop is not installed"
+  exit 0
+fi
+
+# Before the removal: disable needs the unit file.
+if command -v systemctl >/dev/null; then
+  systemctl --user disable --now dotdesktop.service || true
+fi
+sudo pacman -R "${pkgs[@]}"
