@@ -23,6 +23,7 @@
 ## Rules
 
 - Use freedesktop standards only. Do not call file-manager-specific APIs.
+- No GLib/GIO: `fileops` implements the freedesktop specs itself (memory, one `calloop` event loop, no C build dependencies). Examine this again for the file manager if remote locations (GVfs) are in scope. See [GIO investigation](../investigations/gio.md).
 - Select protocol features by `wl_registry` capability, not by compositor name. Compositor identity only selects `Quirks`. Each quirk names the compositor and version in a comment.
 - No systemd or logind dependencies.
 - Before adding a crate, do the provenance check in `project-conventions` and record the crate and version in the slice's Outcome.
