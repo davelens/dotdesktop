@@ -29,5 +29,5 @@
 
 ## Decision authority
 
-- Claude takes technical decisions during `/goal` runs and records them in the brief's Outcome.
+- the LLM model takes technical decisions during `/goal` runs and records them in the brief's Outcome.
 - Reserved for the user: commits, pushes, destructive actions outside the repository, system package installs.

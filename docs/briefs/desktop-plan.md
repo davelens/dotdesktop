@@ -26,7 +26,7 @@ Next: none — complete
 - Compositor support by capability detection from `wl_registry`, with compositor identity from the environment for quirks only (approved by the user).
 - The plan covers M0–M5. Each milestone gets its slices when `/goal-loop` reaches it (approved by the user).
 - Drag and drop is verified with a test client in headless Sway. The user checks real Nautilus by hand at the M0 and M3 gates, and the slice blocks until the user confirms (approved by the user).
-- Decision authority: Claude takes technical decisions and records them. New crates are allowed after the provenance check. Reserved for the user: commits, pushes, destructive actions outside the repository, system package installs (approved by the user).
+- Decision authority: The LLM model takes technical decisions and records them. New crates are allowed after the provenance check. Reserved for the user: commits, pushes, destructive actions outside the repository, system package installs (approved by the user).
 - The desktop stays transparent above the wallpaper tool (approved by delegation: the RUST.md memory design depends on it; the user did not object).
 - Toolchain pinned to Rust 1.100.1 in `rust-toolchain.toml` (approved by delegation: the installed mise toolchain).
 - RSS is measured and recorded at each milestone, with no upper limit (approved by delegation: no ceiling asked).
