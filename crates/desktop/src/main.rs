@@ -62,11 +62,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let probe = args.iter().any(|arg| arg == "--probe");
     let desktop = args
         .iter()
-        .position(|arg| arg == "--desktop")
+        .position(|arg| arg == "--path")
         .map(|i| {
             args.get(i + 1)
                 .map(PathBuf::from)
-                .ok_or("--desktop needs a folder")
+                .ok_or("--path needs a folder")
         })
         .transpose()?
         .or_else(|| fileops::desktop_dir(|key| std::env::var(key).ok()));

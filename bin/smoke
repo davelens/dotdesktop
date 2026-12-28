@@ -230,7 +230,7 @@ fi
 
 # The probe reads the real system MIME and icon data, nothing from the real home.
 status=0
-timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --desktop "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
+timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" --probe --path "$tmp/desktop" >"$tmp/probe.log" 2>&1 || status=$?
 [[ $status -eq 0 ]] || fail "probe exit $status"
 for line in \
   "compositor=sway" \
@@ -278,7 +278,7 @@ before_configured() {
     [[ -n $n && $n -lt $conf ]] || fail "$log lacks '$line' before 'configured'"
   done
 }
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/desktop" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured ' || fail "no configure without --probe"
 before_configured "$tmp/run.log" "positions path=$pos_file loaded=0" "positions saved=5"
@@ -1606,7 +1606,7 @@ desk_pid=
 
 # Restart: d.txt comes while no desktop runs; saved names get their cells, d.txt the first free.
 touch "$tmp/desktop/d.txt"
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run2.log" '^configured ' || fail "restart: no configure"
 before_configured "$tmp/run2.log" "positions path=$pos_file loaded=7" "positions saved=8"
@@ -1652,7 +1652,7 @@ rm "$pos_file"
 mkdir "$tmp/out"
 touch "$tmp/out/o"{1..8}.txt
 out_uri=file://$tmp/out
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/out" >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/out" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured 1280x720$' || fail "outputs: no configure"
 before_configured "$tmp/run.log" "positions path=$pos_file loaded=0" "positions saved=8"
@@ -1751,7 +1751,7 @@ for _ in $(seq 100); do
   sleep 0.1
 done
 [[ $(swaymsg -s "$SWAYSOCK" -t get_outputs) == *HEADLESS-4* ]] || fail "output choice: no HEADLESS-4"
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/out" --output HEADLESS-4 >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/out" --output HEADLESS-4 >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured 1920x1080$' || fail "output choice: no 'configured 1920x1080'"
 mark=0
@@ -1808,7 +1808,7 @@ else
   printf 'xwayland-satellite {\n    off\n}\n' >"$tmp/niri.kdl"
   # niri does not kill its command's processes at exit, so sh records the desktop's exit status.
   env -u NIRI_SOCKET "$NIRI_BIN" -c "$tmp/niri.kdl" -- sh -c '
-    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$2/home" XDG_DATA_DIRS="$3" XDG_CONFIG_DIRS="$2/xdg" "$1" --desktop "$2/out" >"$2/niri-run.log" 2>&1 &
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$2/home" XDG_DATA_DIRS="$3" XDG_CONFIG_DIRS="$2/xdg" "$1" --path "$2/out" >"$2/niri-run.log" 2>&1 &
     pid=$!
     echo "$pid" >"$2/niri-desk.pid"
     status=0
@@ -1842,7 +1842,7 @@ fi
 
 # Connection loss: the end of the private Sway ends a fifth desktop with exit 0. Last block: it
 # ends the Sway.
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/out" >"$tmp/run.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/out" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured [0-9]+x[0-9]+$' || fail "connection loss: no configure"
 kill -TERM "$sway_pid"
