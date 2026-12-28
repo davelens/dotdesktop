@@ -24,7 +24,7 @@ What `dotdesktop` does from launch to its event loop, and how it ends.
 
 ## Theme and font
 
-At start the desktop reads the dotshell [theme](theme.md) for the highlight colour and the font family (`label::find_font`, `fc-match`; logs `font path=<file>`).
+At start the desktop reads the dotshell [theme](theme.md) for the highlight colour and the font family (`label::find_font`, `fc-match`; logs `font path=<file>`), and watches the dotshell folders for theme changes.
 
 ## Compositor detection
 

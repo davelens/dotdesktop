@@ -10,7 +10,10 @@ use smithay_client_toolkit::{
     reexports::{
         client::{
             QueueHandle,
-            protocol::{wl_pointer::WlPointer, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
+            protocol::{
+                wl_buffer::WlBuffer, wl_pointer::WlPointer, wl_subsurface::WlSubsurface,
+                wl_surface::WlSurface,
+            },
         },
         protocols::wp::viewporter::client::wp_viewport::WpViewport,
     },
@@ -73,6 +76,15 @@ pub struct Band {
 }
 
 impl Band {
+    /// Shows a new shared highlight buffer on the rectangle, when it is drawn.
+    pub fn show(&self, buffer: &WlBuffer) {
+        if let Some((_, surface, _)) = &self.rect {
+            surface.attach(Some(buffer), 0, 0);
+            surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            surface.commit();
+        }
+    }
+
     pub fn new(pointer: WlPointer, start: (i32, i32)) -> Band {
         Band {
             pointer,

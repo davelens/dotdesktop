@@ -4,7 +4,7 @@ use std::{
     io,
     mem::MaybeUninit,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use rustix::{
@@ -28,6 +28,29 @@ impl Watch {
             | WatchFlags::MOVE_SELF
             | WatchFlags::ONLYDIR;
         inotify::add_watch(&fd, dir, flags)?;
+        Ok(Watch(fd))
+    }
+
+    /// A watch on several folders that also reports files written in place (an editor's save):
+    /// for configuration files such as a theme. Missing folders are skipped; `NotFound` when none
+    /// is watched.
+    pub fn files(dirs: &[PathBuf]) -> io::Result<Watch> {
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+        let flags = WatchFlags::CREATE
+            | WatchFlags::DELETE
+            | WatchFlags::MOVED_FROM
+            | WatchFlags::MOVED_TO
+            | WatchFlags::CLOSE_WRITE
+            | WatchFlags::ONLYDIR;
+        let watched = (dirs.iter())
+            .filter(|dir| inotify::add_watch(&fd, dir.as_path(), flags).is_ok())
+            .count();
+        if watched == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no folder to watch",
+            ));
+        }
         Ok(Watch(fd))
     }
 
@@ -97,6 +120,28 @@ mod tests {
         let watch = Watch::new(&tmp.0).unwrap();
         fs::remove_file(tmp.0.join("a.txt")).unwrap();
         assert!(watch.drain().unwrap() >= 1);
+    }
+
+    #[test]
+    fn files_content_write_is_event() {
+        let tmp = TempDir::new("watch_files_content");
+        let (a, b) = (tmp.0.join("a"), tmp.0.join("b"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(b.join("theme.json"), "{}").unwrap();
+        let watch = Watch::files(&[a.clone(), tmp.0.join("missing"), b.clone()]).unwrap();
+        assert_eq!(watch.drain().unwrap(), 0);
+        fs::write(b.join("theme.json"), "{\"x\": 1}").unwrap();
+        assert!(watch.drain().unwrap() >= 1);
+        fs::write(a.join("new.json"), "{}").unwrap();
+        assert!(watch.drain().unwrap() >= 1);
+    }
+
+    #[test]
+    fn files_with_no_folder_is_err() {
+        let tmp = TempDir::new("watch_files_none");
+        assert!(Watch::files(&[tmp.0.join("missing")]).is_err());
+        assert!(Watch::files(&[]).is_err());
     }
 
     #[test]

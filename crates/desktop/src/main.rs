@@ -61,6 +61,7 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, raw::RawPool},
     subcompositor::SubcompositorState,
 };
+use theme::Theme;
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -185,9 +186,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let mime_db = fileops::MimeDb::load(&fileops::data_dirs(env));
     // shortcut: fixed Adwaita theme, read the user's icon theme setting when another theme is needed
     let theme = fileops::IconTheme::load("Adwaita", &fileops::icon_dirs(env));
-    // shortcut: the colours of the highlight and the font are read at start; restart after a theme change (the menu reads its colours at each open)
+    // The menu reads its colours at each open; the theme watch updates the highlight and the font.
     let colors = theme::load(env);
-    let highlight = colors.highlight();
+    let theme_watch = fileops::Watch::files(&theme::watch_dirs(env))
+        .map_err(|e| eprintln!("warning: theme watch: {e}"))
+        .ok();
     let font = label::find_font(colors.font_family.as_deref());
     match &font {
         Some(path) => println!("font path={}", path.display()),
@@ -220,31 +223,21 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     let fractional = (fractional_manager.as_ref())
         .map(|manager| manager.get_fractional_scale(layer.wl_surface(), &qh, ()));
-    let (buffer, highlight_buffer) = match strategy {
-        BackgroundStrategy::SinglePixel => {
-            let manager = globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?;
-            // Premultiplied 32-bit channels of the highlight.
-            let [a, r, g, b] = highlight.to_be_bytes().map(|c| u32::from(c) * 0x0101_0101);
-            (
-                Some(manager.create_u32_rgba_buffer(0, 0, 0, 0, &qh, ())),
-                manager.create_u32_rgba_buffer(r, g, b, a, &qh, ()),
-            )
-        }
-        BackgroundStrategy::TinyShm => (
-            Some(solid_shm_buffer(&shm, 1, 1, 0, &qh)?),
-            solid_shm_buffer(&shm, 1, 1, highlight, &qh)?,
-        ),
-        BackgroundStrategy::FullShm => (
-            None,
-            solid_shm_buffer(
-                &shm,
-                icon::CELL_W as u32,
-                icon::CELL_H as u32,
-                highlight,
-                &qh,
-            )?,
-        ),
+    let single_pixel = (strategy == BackgroundStrategy::SinglePixel)
+        .then(|| globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ()))
+        .transpose()?;
+    let buffer = match (&single_pixel, strategy) {
+        (Some(manager), _) => Some(manager.create_u32_rgba_buffer(0, 0, 0, 0, &qh, ())),
+        (None, BackgroundStrategy::FullShm) => None,
+        (None, _) => Some(solid_shm_buffer(&shm, 1, 1, 0, &qh)?),
     };
+    let highlight_buffer = highlight_buffer(
+        single_pixel.as_ref(),
+        strategy,
+        &shm,
+        colors.highlight(),
+        &qh,
+    )?;
 
     // First commit without a buffer asks for the first configure.
     layer.commit();
@@ -271,6 +264,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         compositor_state,
         viewporter,
         highlight_buffer,
+        single_pixel,
+        strategy,
+        colors,
         subcompositor,
         file_buffer,
         folder_buffer,
@@ -340,6 +336,25 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             })
             .map_err(|e| e.error)?;
     }
+    // shortcut: theme folders that are missing at start are not watched; restart after dotshell is installed
+    if let Some(watch) = theme_watch {
+        let qh = qh.clone();
+        let source = Generic::new(watch, Interest::READ, Mode::Level);
+        event_loop
+            .handle()
+            .insert_source(source, move |_, watch, state| match watch.drain() {
+                Err(e) => {
+                    eprintln!("warning: theme watch: {e}");
+                    Ok(PostAction::Remove)
+                }
+                Ok(0) => Ok(PostAction::Continue),
+                Ok(_) => {
+                    state.theme_reload(&qh);
+                    Ok(PostAction::Continue)
+                }
+            })
+            .map_err(|e| e.error)?;
+    }
     let result: Result<(), Box<dyn Error>> = loop {
         if state.exit {
             break conn.roundtrip().map(drop).map_err(Into::into);
@@ -378,6 +393,28 @@ fn layer_surface(
         false => KeyboardInteractivity::None,
     });
     layer
+}
+
+/// The shared highlight buffer in premultiplied `color`: 1×1 (single-pixel or shm) for a
+/// viewport, cell-size with `FullShm`.
+fn highlight_buffer(
+    single_pixel: Option<&WpSinglePixelBufferManagerV1>,
+    strategy: BackgroundStrategy,
+    shm: &Shm,
+    color: u32,
+    qh: &QueueHandle<State>,
+) -> Result<WlBuffer, Box<dyn Error>> {
+    if let Some(manager) = single_pixel {
+        // Premultiplied 32-bit channels.
+        let [a, r, g, b] = color.to_be_bytes().map(|c| u32::from(c) * 0x0101_0101);
+        return Ok(manager.create_u32_rgba_buffer(r, g, b, a, qh, ()));
+    }
+    match strategy {
+        BackgroundStrategy::FullShm => {
+            solid_shm_buffer(shm, icon::CELL_W as u32, icon::CELL_H as u32, color, qh)
+        }
+        _ => solid_shm_buffer(shm, 1, 1, color, qh),
+    }
 }
 
 /// An ARGB8888 buffer filled with one premultiplied colour; `0` is fully transparent.
@@ -433,6 +470,11 @@ struct State {
     viewporter: Option<WpViewporter>,
     /// Shared by all selection highlights: 1×1 scaled by a viewport, or cell-size without one.
     highlight_buffer: WlBuffer,
+    /// Makes the 1×1 buffers with `BackgroundStrategy::SinglePixel`.
+    single_pixel: Option<WpSinglePixelBufferManagerV1>,
+    strategy: BackgroundStrategy,
+    /// The dotshell theme of the highlight and the font.
+    colors: Theme,
     subcompositor: SubcompositorState,
     /// Placeholder rasters, one per kind, for entries without a theme icon.
     file_buffer: WlBuffer,
@@ -692,6 +734,51 @@ impl State {
         let entries = std::mem::take(&mut self.entries);
         self.sync(entries, qh);
         self.layer.commit();
+    }
+
+    /// Reads the dotshell theme again: a new highlight colour goes on all highlights, a new font
+    /// family draws the icons again (as a scale change does).
+    fn theme_reload(&mut self, qh: &QueueHandle<Self>) {
+        let colors = theme::load(|key| std::env::var(key).ok());
+        if colors == self.colors {
+            return;
+        }
+        println!("theme reload");
+        if colors.highlight() != self.colors.highlight() {
+            let buffer = highlight_buffer(
+                self.single_pixel.as_ref(),
+                self.strategy,
+                &self.shm,
+                colors.highlight(),
+                qh,
+            );
+            match buffer {
+                Ok(buffer) => {
+                    for icon in &self.icons {
+                        icon.set_highlight_buffer(&buffer);
+                    }
+                    self.band_show(&buffer);
+                    self.layer.commit();
+                    std::mem::replace(&mut self.highlight_buffer, buffer).destroy();
+                }
+                Err(e) => eprintln!("warning: theme highlight: {e}"),
+            }
+        }
+        let font_changed = colors.font_family != self.colors.font_family;
+        self.colors = colors;
+        if font_changed {
+            self.font = label::find_font(self.colors.font_family.as_deref());
+            match &self.font {
+                Some(path) => println!("font path={}", path.display()),
+                None => println!("font none"),
+            }
+            if self.configured {
+                self.layer_teardown();
+                let entries = std::mem::take(&mut self.entries);
+                self.sync(entries, qh);
+                self.layer.commit();
+            }
+        }
     }
 
     fn free_rasters(&mut self) {

@@ -32,7 +32,9 @@ dotshell themes are flat JSON maps (`#rrggbb`, or Qt `#aarrggbb`); other keys ar
 ## When it is read
 
 - The menu: at each open (`menu_open`); always current.
-- The highlight colour and the font: at start only. A theme change shows after a restart of the desktop.
+- The highlight colour and the font: at start, and again on each change in the watched folders (`theme_reload`), so `dshell theme set` and edits of a theme file show at once. The watch (`fileops::Watch::files`, inotify: create, delete, move, close-write) covers `$XDG_DATA_HOME/dotshell` (where the shell replaces `general.json` atomically), `$XDG_DATA_HOME/dotshell/themes` and `$XDG_CONFIG_HOME/dotshell/themes`.
+- An unchanged theme does nothing. A new accent replaces the shared highlight buffer on all highlights and the rubber band. A new `fontFamily` draws the icons again, as a scale change does (an open menu or rename closes); it logs `theme reload` and `font path=<file>`.
+- Folders that are missing at start are not watched (shortcut comment): install dotshell, then restart the desktop. No folder at all: `warning: theme watch: no folder to watch`.
 
 ## Workflow of the menu
 

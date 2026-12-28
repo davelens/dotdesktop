@@ -79,6 +79,16 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> Theme {
     warn(&format!("{name} not found"))
 }
 
+/// The folders whose changes can change the theme: dotshell's data folder (`general.json`, written
+/// by the shell for `dshell theme set`) and both theme folders.
+pub fn watch_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let data = fileops::data_home(&env).map(|d| d.join("dotshell"));
+    let config = fileops::config_dirs(&env).into_iter().next();
+    (data.iter().flat_map(|d| [d.clone(), d.join("themes")]))
+        .chain(config.map(|c| c.join("dotshell/themes")))
+        .collect()
+}
+
 fn warn(message: &str) -> Theme {
     eprintln!("warning: theme {message}");
     Theme::default()
@@ -147,7 +157,7 @@ fn parse_color(s: &str) -> Option<u32> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Theme, candidates, parse, parse_color, theme_name};
+    use super::{Theme, candidates, parse, parse_color, theme_name, watch_dirs};
 
     const MOCHA: &str = r##"{
       "name": "Catppuccin Mocha",
@@ -215,6 +225,19 @@ mod tests {
         assert!(theme_name(br#"{"theme": "../x"}"#).is_err());
         assert!(theme_name(br#"{"theme": ".hidden"}"#).is_err());
         assert!(theme_name(b"[").is_err());
+    }
+
+    #[test]
+    fn watched_folders() {
+        let env = |key: &str| (key == "HOME").then(|| "/h".to_string());
+        assert_eq!(
+            watch_dirs(env),
+            [
+                PathBuf::from("/h/.local/share/dotshell"),
+                PathBuf::from("/h/.local/share/dotshell/themes"),
+                PathBuf::from("/h/.config/dotshell/themes")
+            ]
+        );
     }
 
     #[test]

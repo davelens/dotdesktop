@@ -240,6 +240,17 @@ impl DesktopIcon {
         }
     }
 
+    /// Shows a new shared highlight buffer on the selection and drop target highlights; sync
+    /// mode: the parent's next commit applies it.
+    pub fn set_highlight_buffer(&self, buffer: &WlBuffer) {
+        for highlight in [&self.highlight, &self.target].into_iter().flatten() {
+            highlight.surface.attach(Some(buffer), 0, 0);
+            highlight.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            highlight.surface.commit();
+        }
+        self.surface.commit();
+    }
+
     /// Shows `buffer` (with its logical height) on the label surface, or the icon's own label for
     /// `None`; sync mode: the parent's next commit applies it. Nothing without a label.
     pub fn show_label(&self, buffer: Option<(&WlBuffer, u32)>) {

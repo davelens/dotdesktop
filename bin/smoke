@@ -205,6 +205,8 @@ printf four >"$xfs/src/four.txt"
 share=$PWD/tests/smoke/share
 # Fixture default application for text/plain: the only application the main run can start.
 mkdir -p "$tmp/home/.config" "$tmp/home/.local/share/applications"
+# Empty dotshell folders: the theme watch has folders at start, the look stays built in.
+mkdir -p "$tmp/home/.local/share/dotshell/themes"
 printf '[Default Applications]\ntext/plain=missing.desktop;smoke-open.desktop;\n' \
   >"$tmp/home/.config/mimeapps.list"
 cat >"$tmp/home/.local/share/applications/smoke-open.desktop" <<EOF
@@ -1521,20 +1523,34 @@ pixels 850 315 000000
 menu_lines "$mark"
 echo "smoke: menu desktop escape ok"
 
-# Theme: dotshell's state files in $tmp/home colour the menu at its next open; removed after.
+# Theme: a dotshell theme change (general.json replaced, as the shell's atomic write does) colours
+# the highlight and the menu, and draws the icons again for its font; removed after.
 dotshell=$tmp/home/.local/share/dotshell
-mkdir -p "$dotshell/themes"
-printf '{"theme": "smoke"}\n' >"$dotshell/general.json"
-printf '{"name": "Smoke", "_catppuccin": {"bgBase": "base"}, "bgBase": "#1e1e2e", "bgBorder": "#585b70", "bgCardHover": "#45475a", "textPrimary": "#cdd6f4", "accent": "#89b4fa"}\n' \
+wait_reload() {
+  after "$mark" '^theme reload$' || fail "$1: no 'theme reload'"
+  after "$mark" '^font path=' || fail "$1: no 'font path='"
+}
+printf '{"name": "Smoke", "_catppuccin": {"bgBase": "base"}, "fontFamily": "monospace", "bgBase": "#1e1e2e", "bgBorder": "#585b70", "bgCardHover": "#45475a", "textPrimary": "#cdd6f4", "accent": "#89b4fa"}\n' \
   >"$dotshell/themes/smoke.json"
-keys theme1 1 rclick:700:300
-menu_shown "menu theme"
+mark=$(wc -l <"$tmp/run.log")
+printf '{"theme": "smoke"}\n' >"$dotshell/general.json.tmp"
+mv "$dotshell/general.json.tmp" "$dotshell/general.json"
+wait_reload "theme set"
 logged "$mark" "theme name=smoke path=$dotshell/themes/smoke.json"
+keys theme1 2 click:64:606
+logged "$mark" "select uri=$one_uri"
+pixels 104 580 445a7d
+keys theme2 2 click:1000:300
+logged "$mark" "unselect uri=$one_uri"
+keys theme3 1 rclick:700:300
+menu_shown "menu theme"
 pixels 850 315 1e1e2e 700 315 585b70
-keys theme2 1 escape
+keys theme4 1 escape
 after "$mark" '^menu close reason=escape$' || fail "menu theme: no 'menu close reason=escape'"
-rm -r "$dotshell"
 menu_lines "$mark"
+mark=$(wc -l <"$tmp/run.log")
+rm "$dotshell/general.json" "$dotshell/themes/smoke.json"
+wait_reload "theme unset"
 echo "smoke: menu theme ok"
 
 keys 21 3 click:64:606 rclick:700:300

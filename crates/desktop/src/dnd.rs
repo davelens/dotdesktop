@@ -141,6 +141,13 @@ impl State {
         }
     }
 
+    /// Shows a new shared highlight buffer on the rubber band, when one is drawn.
+    pub fn band_show(&self, buffer: &WlBuffer) {
+        if let Some(band) = self.dnd.as_ref().and_then(|dnd| dnd.band.as_ref()) {
+            band.show(buffer);
+        }
+    }
+
     /// The URIs of the running outgoing drag; empty without one.
     pub fn dragged(&self) -> &[String] {
         self.dnd

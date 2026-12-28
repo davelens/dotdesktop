@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
-- The context menu, the selection highlight and the label font follow the active dotshell theme (menu: `bgBase`, `bgBorder`, `textPrimary`, `bgCardHover`; highlight: `accent` at 50 %; font: `fontFamily`). Without dotshell the built-in look stays.
+- The context menu, the selection highlight and the label font follow the active dotshell theme (menu: `bgBase`, `bgBorder`, `textPrimary`, `bgCardHover`; highlight: `accent` at 50 %; font: `fontFamily`). A theme change (`dshell theme set`, or an edit of the theme file) shows at once. Without dotshell the built-in look stays.
 
 ### Changed
 
