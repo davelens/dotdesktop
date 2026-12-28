@@ -7,10 +7,11 @@ use ab_glyph::{Font, FontRef, PxScale, PxScaleFont, ScaleFont, point};
 
 use crate::menu;
 
-/// Label buffer width: the grid cell width.
+/// Label width in logical pixels: the grid cell width.
 pub const WIDTH: u32 = 96;
 const MAX_TEXT: f32 = 90.0;
-const SCALE: f32 = 13.0;
+/// Font size in logical pixels.
+const FONT_PX: f32 = 14.0;
 const MAX_LINES: usize = 2;
 const SHADOW_ALPHA: f32 = 0.6;
 const ELLIPSIS: char = '…';
@@ -38,33 +39,63 @@ pub fn find_font() -> Option<PathBuf> {
     None
 }
 
+/// Physical pixels of `logical` pixels at `scale` (in 120ths, as `wp_fractional_scale_v1`),
+/// rounded half up as the protocol asks.
+pub fn scaled(logical: u32, scale: u32) -> u32 {
+    (logical * scale + 60) / 120
+}
+
+/// The text is laid out in logical pixels, so the line breaks are the same at each scale, and
+/// drawn in physical pixels.
 pub struct Label {
-    /// Premultiplied little-endian ARGB8888, `WIDTH × height`.
+    /// Premultiplied little-endian ARGB8888, `width × buffer_height` physical pixels.
     pub pixels: Vec<u8>,
+    pub width: u32,
+    pub buffer_height: u32,
+    /// Logical height; the logical width is `WIDTH`.
     pub height: u32,
     pub lines: usize,
     pub elided: bool,
 }
 
-pub fn render(font: &FontRef, name: &str) -> Label {
-    let scaled = font.as_scaled(PxScale::from(SCALE));
-    let width = |s: &str| advance(&scaled, s.chars());
-    let (lines, elided) = layout(name, MAX_TEXT, width);
-    let line_height = scaled.height() + scaled.line_gap();
+/// The font at the logical size (for the layout) and at the physical size (for drawing).
+fn fonts<'a>(
+    font: &'a FontRef<'a>,
+    scale: u32,
+) -> (PxScaleFont<&'a FontRef<'a>>, PxScaleFont<&'a FontRef<'a>>) {
+    let physical = FONT_PX * scale as f32 / 120.0;
+    (
+        font.as_scaled(PxScale::from(FONT_PX)),
+        font.as_scaled(PxScale::from(physical)),
+    )
+}
+
+pub fn render(font: &FontRef, name: &str, scale: u32) -> Label {
+    let (logical, scaled) = fonts(font, scale);
+    let (lines, elided) = layout(name, MAX_TEXT, |s| advance(&logical, s.chars()));
     // +1: room for the shadow.
+    let line_height = logical.height() + logical.line_gap();
     let height = (lines.len() as f32 * line_height).ceil() as u32 + 1;
-    let (w, h) = (WIDTH as usize, height as usize);
+    let (w, h) = (
+        self::scaled(WIDTH, scale) as usize,
+        self::scaled(height, scale) as usize,
+    );
+    let line_height = scaled.height() + scaled.line_gap();
     let mut coverage = vec![0f32; w * h];
     for (i, line) in lines.iter().enumerate() {
-        let x = ((WIDTH as f32 - width(line)) / 2.0).max(0.0).floor();
+        let x = ((w as f32 - advance(&scaled, line.chars())) / 2.0)
+            .max(0.0)
+            .floor();
         let baseline = scaled.ascent() + i as f32 * line_height;
         draw_line(&scaled, line.chars(), (x, baseline), w, &mut coverage);
     }
+    // The shadow is 1 logical pixel down and right.
+    let d = self::scaled(1, scale).max(1) as usize;
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         for x in 0..w {
-            let shadow = if x > 0 && y > 0 {
-                coverage[(y - 1) * w + x - 1]
+            let shadow = if x >= d && y >= d {
+                coverage[(y - d) * w + x - d]
             } else {
                 0.0
             };
@@ -73,6 +104,8 @@ pub fn render(font: &FontRef, name: &str) -> Label {
     }
     Label {
         pixels,
+        width: w as u32,
+        buffer_height: h as u32,
         height,
         lines: lines.len(),
         elided,
@@ -81,14 +114,17 @@ pub fn render(font: &FontRef, name: &str) -> Label {
 
 /// The edit look of a label: black left-aligned text and a 1 px caret on opaque white, wrapped
 /// by chars without a line limit.
-pub fn render_edit(font: &FontRef, chars: &[char], caret: usize) -> Label {
-    let scaled = font.as_scaled(PxScale::from(SCALE));
-    let width = |s: &[char]| advance(&scaled, s.iter().copied());
-    let lines = wrap(chars, MAX_TEXT, width);
-    let line_height = scaled.height() + scaled.line_gap();
-    let pad = EDIT_PAD as f32;
+pub fn render_edit(font: &FontRef, chars: &[char], caret: usize, scale: u32) -> Label {
+    let (logical, scaled) = fonts(font, scale);
+    let lines = wrap(chars, MAX_TEXT, |s| advance(&logical, s.iter().copied()));
+    let line_height = logical.height() + logical.line_gap();
     let height = EDIT_PAD * 2 + (lines.len() as f32 * line_height).ceil() as u32;
-    let (w, h) = (WIDTH as usize, height as usize);
+    let (w, h) = (
+        self::scaled(WIDTH, scale) as usize,
+        self::scaled(height, scale) as usize,
+    );
+    let line_height = scaled.height() + scaled.line_gap();
+    let pad = self::scaled(EDIT_PAD, scale) as f32;
     let mut coverage = vec![0f32; w * h];
     for (i, line) in lines.iter().enumerate() {
         let baseline = pad + scaled.ascent() + i as f32 * line_height;
@@ -103,10 +139,13 @@ pub fn render_edit(font: &FontRef, chars: &[char], caret: usize) -> Label {
     let (i, line) = (lines.iter().enumerate())
         .rfind(|(_, line)| line.start <= caret)
         .expect("wrap gives at least one line");
-    let x = ((pad + width(&chars[line.start..caret])) as usize).min(w - 1);
+    let x = (pad + advance(&scaled, chars[line.start..caret].iter().copied())) as usize;
+    let caret_w = self::scaled(1, scale).max(1) as usize;
     let top = pad + i as f32 * line_height;
     for y in top as usize..((top + line_height).ceil() as usize).min(h) {
-        coverage[y * w + x] = 1.0;
+        for x in x.min(w - caret_w)..x.min(w - caret_w) + caret_w {
+            coverage[y * w + x] = 1.0;
+        }
     }
     let pixels = (coverage.iter())
         .flat_map(|&c| {
@@ -116,6 +155,8 @@ pub fn render_edit(font: &FontRef, chars: &[char], caret: usize) -> Label {
         .collect();
     Label {
         pixels,
+        width: w as u32,
+        buffer_height: h as u32,
         height,
         lines: lines.len(),
         elided: false,
@@ -172,33 +213,36 @@ const MENU_TEXT_X: f32 = 13.0;
 /// Menu border colour #c0bfbc, bytes B, G, R, A.
 const MENU_BORDER: [u8; 4] = [0xbc, 0xbf, 0xc0, 0xff];
 
-/// The context menu: premultiplied ARGB8888, `menu::WIDTH × (2 + ITEM_H * n)`; opaque white with a
-/// 1 px border, one black label per row. `None` font: no text.
-pub fn render_menu(font: Option<&FontRef>, labels: &[&str]) -> Vec<u8> {
+/// The context menu: premultiplied ARGB8888, `menu::WIDTH × (2 + ITEM_H * n)` logical pixels at
+/// `scale`; opaque white with a 1 px border, one black label per row. `None` font: no text.
+pub fn render_menu(font: Option<&FontRef>, labels: &[&str], scale: u32) -> Vec<u8> {
+    let f = scale as f32 / 120.0;
     let (w, h) = (
-        menu::WIDTH as usize,
-        2 + menu::ITEM_H as usize * labels.len(),
+        scaled(menu::WIDTH as u32, scale) as usize,
+        scaled(2 + menu::ITEM_H as u32 * labels.len() as u32, scale) as usize,
     );
     let mut coverage = vec![0f32; w * h];
     if let Some(font) = font {
-        let scaled = font.as_scaled(PxScale::from(SCALE));
+        let (_, scaled) = fonts(font, scale);
+        let item_h = menu::ITEM_H as f32 * f;
         // descent is negative: the text block is ascent - descent high.
-        let pad = (menu::ITEM_H as f32 - (scaled.ascent() - scaled.descent())) / 2.0;
+        let pad = (item_h - (scaled.ascent() - scaled.descent())) / 2.0;
         for (i, label) in labels.iter().enumerate() {
-            let baseline = (1 + menu::ITEM_H * i as i32) as f32 + pad + scaled.ascent();
+            let baseline = f + item_h * i as f32 + pad + scaled.ascent();
             draw_line(
                 &scaled,
                 label.chars(),
-                (MENU_TEXT_X, baseline.round()),
+                ((MENU_TEXT_X * f).round(), baseline.round()),
                 w,
                 &mut coverage,
             );
         }
     }
+    let b = scaled(1, scale).max(1) as usize;
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         for x in 0..w {
-            if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+            if x < b || y < b || x >= w - b || y >= h - b {
                 pixels.extend_from_slice(&MENU_BORDER);
             } else {
                 let v = (255.0 * (1.0 - coverage[y * w + x])).round() as u8;
@@ -280,7 +324,7 @@ fn wrap(chars: &[char], max: f32, width: impl Fn(&[char]) -> f32) -> Vec<Range<u
 
 #[cfg(test)]
 mod tests {
-    use super::{compose, layout, render_menu, wrap};
+    use super::{compose, layout, render_menu, scaled, wrap};
 
     fn lay(text: &str) -> (Vec<String>, bool) {
         layout(text, 90.0, |s| 10.0 * s.chars().count() as f32)
@@ -333,8 +377,29 @@ mod tests {
     }
 
     #[test]
+    fn scaled_rounds_half_up() {
+        assert_eq!(scaled(96, 120), 96);
+        assert_eq!(scaled(96, 160), 128);
+        assert_eq!(scaled(64, 160), 85);
+        assert_eq!(scaled(64, 180), 96);
+        assert_eq!(scaled(1, 160), 1);
+        assert_eq!(scaled(3, 140), 4);
+    }
+
+    #[test]
+    fn menu_pixels_at_scale_2() {
+        let pixels = render_menu(None, &["Open", "Cut"], 240);
+        assert_eq!(pixels.len(), 320 * 116 * 4);
+        let at = |x: usize, y: usize| &pixels[(y * 320 + x) * 4..][..4];
+        for (x, y) in [(0, 0), (1, 1), (318, 114), (319, 115)] {
+            assert_eq!(at(x, y), [0xbc, 0xbf, 0xc0, 0xff], "({x}, {y})");
+        }
+        assert_eq!(at(160, 30), [0xff; 4]);
+    }
+
+    #[test]
     fn menu_pixels_without_font() {
-        let pixels = render_menu(None, &["Open", "Cut"]);
+        let pixels = render_menu(None, &["Open", "Cut"], 120);
         assert_eq!(pixels.len(), 160 * 58 * 4);
         let at = |x: usize, y: usize| &pixels[(y * 160 + x) * 4..][..4];
         for (x, y) in [(0, 0), (159, 57), (80, 0)] {

@@ -38,6 +38,10 @@ pub struct DesktopIcon {
     /// `Label::height`; 0 without a label.
     label_height: u32,
     label_parts: Option<(WlSubsurface, WlBuffer)>,
+    /// Show the icon and label buffers (drawn at the output scale) at their logical sizes;
+    /// `None` without `wp_viewporter` (buffers at scale 1).
+    viewport: Option<WpViewport>,
+    label_viewport: Option<WpViewport>,
     pub uri: String,
     /// The shared raster on `surface`: the drag icon of a drag from this icon.
     pub buffer: WlBuffer,
@@ -99,10 +103,12 @@ impl Highlight {
 }
 
 impl DesktopIcon {
-    /// `buffer` is shared by all icons of one kind; `label` belongs to this icon.
+    /// `buffer` is shared by all icons of one kind; `label` (buffer, logical height) belongs to
+    /// this icon.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         subcompositor: &SubcompositorState,
+        viewporter: Option<&WpViewporter>,
         parent: &WlSurface,
         entry: fileops::Entry,
         cell: Cell,
@@ -112,15 +118,25 @@ impl DesktopIcon {
         uri: String,
         qh: &QueueHandle<State>,
     ) -> DesktopIcon {
+        let viewport_of = |surface: &WlSurface, w: u32, h: u32| {
+            viewporter.map(|viewporter| {
+                let viewport = viewporter.get_viewport(surface, qh, ());
+                viewport.set_destination(w as i32, h as i32);
+                viewport
+            })
+        };
         let (x, y) = grid.position(cell);
         let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), qh);
         subsurface.set_position(x, y);
+        let viewport = viewport_of(&surface, SIZE, SIZE);
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         let label_height = label.as_ref().map_or(0, |(_, h)| *h);
+        let mut label_viewport = None;
         let label = label.map(|(buffer, _)| {
             let (subsurface, label) = subcompositor.create_subsurface(surface.clone(), qh);
             subsurface.set_position(LABEL_OFFSET.0, LABEL_OFFSET.1);
+            label_viewport = viewport_of(&label, label::WIDTH, label_height);
             label.attach(Some(&buffer), 0, 0);
             label.damage_buffer(0, 0, i32::MAX, i32::MAX);
             // Sync mode: the icon's commit below applies it.
@@ -139,6 +155,8 @@ impl DesktopIcon {
             label,
             label_height,
             label_parts,
+            viewport,
+            label_viewport,
             uri,
             buffer: buffer.clone(),
             highlight: None,
@@ -222,13 +240,17 @@ impl DesktopIcon {
         }
     }
 
-    /// Shows `buffer` on the label surface, or the icon's own label for `None`; sync mode: the
-    /// parent's next commit applies it. Nothing without a label.
-    pub fn show_label(&self, buffer: Option<&WlBuffer>) {
+    /// Shows `buffer` (with its logical height) on the label surface, or the icon's own label for
+    /// `None`; sync mode: the parent's next commit applies it. Nothing without a label.
+    pub fn show_label(&self, buffer: Option<(&WlBuffer, u32)>) {
         let (Some(label), Some((_, own))) = (&self.label, &self.label_parts) else {
             return;
         };
-        label.attach(Some(buffer.unwrap_or(own)), 0, 0);
+        let (buffer, height) = buffer.unwrap_or((own, self.label_height));
+        if let Some(viewport) = &self.label_viewport {
+            viewport.set_destination(label::WIDTH as i32, height as i32);
+        }
+        label.attach(Some(buffer), 0, 0);
         label.damage_buffer(0, 0, i32::MAX, i32::MAX);
         label.commit();
         self.surface.commit();
@@ -239,6 +261,9 @@ impl DesktopIcon {
         self.unselect();
         if let Some(target) = self.target.take() {
             target.destroy();
+        }
+        for viewport in [self.viewport, self.label_viewport].into_iter().flatten() {
+            viewport.destroy();
         }
         if let (Some(label), Some((subsurface, buffer))) = (self.label, self.label_parts) {
             subsurface.destroy();

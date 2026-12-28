@@ -145,7 +145,7 @@ Optional globals, with fallbacks:
 |---|---|---|
 | `wp_single_pixel_buffer_manager_v1` | 1×1 transparent background buffer | 1×1 `wl_shm` buffer (same memory) |
 | `wp_viewporter` | Scale the 1×1 buffer to the output size | Full-size transparent buffer. High memory: log a warning |
-| `wp_fractional_scale_manager_v1` | Sharp icons on fractional scales | Integer scale from `wl_output` |
+| `wp_fractional_scale_manager_v1` | Sharp icons and text on fractional scales: rasters, labels, the edit, the menu and the drag icon are drawn at the preferred scale and shown at their logical size with `wp_viewporter`; a scale change makes the icons again | Integer `preferred_buffer_scale`; without `wp_viewporter`, scale 1 |
 | `wp_cursor_shape_manager_v1` | Cursor shapes without a cursor theme | Load the cursor theme with `wayland-cursor` |
 | `zwp_text_input_manager_v3` | IME during rename | Plain keyboard input |
 | `xdg_wm_base` | Context menu (`xdg_popup` with the layer surface as parent) | No context menu, and log a warning |

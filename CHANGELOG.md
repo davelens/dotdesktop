@@ -14,6 +14,7 @@ First release, planned as 0.1.0.
 - Selection by click, rubber band and keyboard; rename with F2; saved icon positions.
 - Drag and drop with file managers in both directions, drops onto folder icons and moves on the desktop.
 - Copy, cut and paste through the clipboard; Delete moves to the home trash; a context menu.
+- Sharp icons and text on scaled outputs, also fractional scales such as 4/3 (`wp_fractional_scale_v1` with `wp_viewporter`); 14 px label text.
 - A grid with equal left and right margins: the width left over spreads over the column gaps, and no icon goes past the right edge until the grid is full.
 - Output changes: re-layout on a new size, a move to another output when an output goes, and `--output <name>`.
 - A clean exit (status 0) when the compositor connection ends; `--version`.

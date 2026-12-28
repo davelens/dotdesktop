@@ -32,14 +32,18 @@ use smithay_client_toolkit::{
         data_offer::{DataOfferHandler, DragOffer},
         data_source::{CopyPasteSource, DataSourceHandler, DragSource},
     },
-    reexports::client::{
-        Connection, Proxy, QueueHandle,
-        globals::{BindError, GlobalList},
-        protocol::{
-            wl_buffer::WlBuffer, wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
-            wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_pointer::WlPointer,
-            wl_seat::WlSeat, wl_surface::WlSurface,
+    reexports::{
+        client::{
+            Connection, Proxy, QueueHandle,
+            globals::{BindError, GlobalList},
+            protocol::{
+                wl_buffer::WlBuffer, wl_data_device::WlDataDevice,
+                wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
+                wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_seat::WlSeat,
+                wl_surface::WlSurface,
+            },
         },
+        protocols::wp::viewporter::client::wp_viewport::WpViewport,
     },
     seat::{
         Capability, SeatHandler, SeatState,
@@ -63,7 +67,7 @@ pub struct Dnd {
     core: Core,
     /// The outgoing drag, its data and its drag icon surface; dropping the `DragSource` destroys
     /// the `wl_data_source`.
-    source: Option<(DragSource, Transfer, Option<WlSurface>)>,
+    source: Option<(DragSource, Transfer, Option<DragIcon>)>,
     /// The left press that a motion past the threshold turns into a drag.
     press: Option<Press>,
     /// The left press on the empty desktop: a motion past the threshold starts the rubber band.
@@ -726,7 +730,14 @@ impl PointerHandler for State {
                             let (x, y) = self.layer_pos(&press.surface, x, y);
                             let hotspot = (x - i.position.0, y - i.position.1);
                             let surface = self.compositor_state.create_surface(qh);
-                            (surface, i.buffer.clone(), hotspot)
+                            // The raster is drawn at the output scale.
+                            let viewport = self.viewporter.as_ref().map(|viewporter| {
+                                let viewport = viewporter.get_viewport(&surface, qh, ());
+                                let size = icon::SIZE as i32;
+                                viewport.set_destination(size, size);
+                                viewport
+                            });
+                            (DragIcon { surface, viewport }, i.buffer.clone(), hotspot)
                         });
                     self.dnd().start_drag(qh, pointer, press, uris, icon);
                 }
@@ -762,15 +773,15 @@ impl Dnd {
         pointer: &WlPointer,
         press: Press,
         uris: Vec<String>,
-        icon: Option<(WlSurface, WlBuffer, (i32, i32))>,
+        icon: Option<(DragIcon, WlBuffer, (i32, i32))>,
     ) {
         let device = self
             .devices
             .iter()
             .find(|d| Some(d.data().seat()) == pointer_seat(pointer));
         let Some(device) = device.filter(|_| self.source.is_none()) else {
-            if let Some((surface, _, _)) = icon {
-                surface.destroy();
+            if let Some((icon, _, _)) = icon {
+                icon.destroy();
             }
             return;
         };
@@ -784,10 +795,11 @@ impl Dnd {
         source.start_drag(
             device,
             &press.surface,
-            icon.as_ref().map(|(surface, _, _)| surface),
+            icon.as_ref().map(|(icon, _, _)| &icon.surface),
             press.serial,
         );
-        let surface = icon.map(|(surface, buffer, (hx, hy))| {
+        let surface = icon.map(|(icon, buffer, (hx, hy))| {
+            let surface = &icon.surface;
             // The icon's top-left corner sits at the hotspot: shift it to keep the grab point.
             if surface.version() >= 5 {
                 surface.offset(-hx, -hy);
@@ -799,7 +811,7 @@ impl Dnd {
             surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             surface.commit();
             println!("dnd source start uris={} icon={hx},{hy}", uris.len());
-            surface
+            icon
         });
         if surface.is_none() {
             println!("dnd source start uris={} icon=none", uris.len());
@@ -841,9 +853,24 @@ impl Dnd {
 
     /// Ends the outgoing drag: destroys its source and drag icon surface.
     fn end_source(&mut self) {
-        if let Some((_, _, Some(surface))) = self.source.take() {
-            surface.destroy();
+        if let Some((_, _, Some(icon))) = self.source.take() {
+            icon.destroy();
         }
+    }
+}
+
+/// The drag icon surface; its viewport shows the raster at the logical icon size.
+pub struct DragIcon {
+    surface: WlSurface,
+    viewport: Option<WpViewport>,
+}
+
+impl DragIcon {
+    fn destroy(self) {
+        if let Some(viewport) = self.viewport {
+            viewport.destroy();
+        }
+        self.surface.destroy();
     }
 }
 

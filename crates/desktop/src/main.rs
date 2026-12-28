@@ -33,11 +33,15 @@ use smithay_client_toolkit::{
     reexports::{
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, Proxy, QueueHandle, delegate_noop,
+            Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
             globals::registry_queue_init,
             protocol::{wl_buffer::WlBuffer, wl_output, wl_shm, wl_surface},
         },
         protocols::wp::{
+            fractional_scale::v1::client::{
+                wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+                wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+            },
             single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
             viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         },
@@ -203,6 +207,15 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let viewport = viewporter
         .as_ref()
         .map(|viewporter| viewporter.get_viewport(layer.wl_surface(), &qh, ()));
+    // The scale needs the viewports; without one every buffer stays at scale 1.
+    let fractional_manager = match (caps.fractional_scale, &viewporter) {
+        (true, Some(_)) => {
+            Some(globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())?)
+        }
+        _ => None,
+    };
+    let fractional = (fractional_manager.as_ref())
+        .map(|manager| manager.get_fractional_scale(layer.wl_surface(), &qh, ()));
     let (buffer, highlight_buffer) = match strategy {
         BackgroundStrategy::SinglePixel => {
             let manager = globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?;
@@ -281,6 +294,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         lost: false,
         output_name,
         on_output: false,
+        scale: 120,
+        fractional_manager,
+        fractional,
         probe,
         exit: false,
     };
@@ -464,6 +480,13 @@ struct State {
     output_name: Option<String>,
     /// The layer surface was made on the `--output` output.
     on_output: bool,
+    /// The output scale in 120ths (`wp_fractional_scale_v1`, or the integer
+    /// `preferred_buffer_scale` without it); icon rasters and text are drawn at it. Stays 120
+    /// without `wp_viewporter`.
+    scale: u32,
+    fractional_manager: Option<WpFractionalScaleManagerV1>,
+    /// The preferred scale of the layer surface; `None` without the protocol or a viewporter.
+    fractional: Option<WpFractionalScaleV1>,
     probe: bool,
     exit: bool,
 }
@@ -486,6 +509,11 @@ impl State {
         self.on_output = output.is_some();
         self.viewport = (self.viewporter.as_ref())
             .map(|viewporter| viewporter.get_viewport(self.layer.wl_surface(), qh, ()));
+        if let Some(old) = self.fractional.take() {
+            old.destroy();
+        }
+        self.fractional = (self.fractional_manager.as_ref())
+            .map(|manager| manager.get_fractional_scale(self.layer.wl_surface(), qh, ()));
         self.layer.commit();
         println!("layer new");
     }
@@ -579,16 +607,14 @@ impl State {
             let (x, y) = grid.position(cell);
             let mime = self.mime_db.mime_type(&entry.name, entry.kind);
             let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
-                let path = self
-                    .theme
-                    .lookup(&self.mime_db.icon_names(mime), icon::SIZE);
+                let px = label::scaled(icon::SIZE, self.scale);
+                let path = self.theme.lookup(&self.mime_db.icon_names(mime), px);
                 let buffer = path
                     .as_deref()
-                    .and_then(|p| raster::load(p, icon::SIZE))
+                    .and_then(|p| raster::load(p, px))
                     .map(|pixels| {
                         let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-                        shm_buffer(&self.shm, icon::SIZE, icon::SIZE, fill, qh)
-                            .expect("create icon wl_shm buffer")
+                        shm_buffer(&self.shm, px, px, fill, qh).expect("create icon wl_shm buffer")
                     });
                 (path, buffer)
             });
@@ -605,7 +631,7 @@ impl State {
                 icon::SIZE
             );
             let label = font.as_ref().map(|font| {
-                let label = label::render(font, &entry.name);
+                let label = label::render(font, &entry.name, self.scale);
                 let (lx, ly) = (x + icon::LABEL_OFFSET.0, y + icon::LABEL_OFFSET.1);
                 println!(
                     "label x={lx} y={ly} w={} h={} lines={} elided={} name={}",
@@ -616,12 +642,13 @@ impl State {
                     entry.name
                 );
                 let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
-                let buffer = shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
+                let buffer = shm_buffer(&self.shm, label.width, label.buffer_height, fill, qh)
                     .expect("create label wl_shm buffer");
                 (buffer, label.height)
             });
             self.icons.push(icon::DesktopIcon::new(
                 &self.subcompositor,
+                self.viewporter.as_ref(),
                 surface,
                 entry,
                 cell,
@@ -640,6 +667,38 @@ impl State {
             .count();
         println!("icons={} rasters={made} labels={labels}", self.icons.len());
         self.save_positions();
+    }
+
+    /// A new output scale: the icon rasters and labels are drawn again at it. The icons are made
+    /// again in their cells, as after an output loss; the selection ends.
+    fn set_scale(&mut self, scale: u32, qh: &QueueHandle<Self>) {
+        if scale == self.scale || scale == 0 {
+            return;
+        }
+        self.scale = scale;
+        println!(
+            "scale {scale}/120 icon_px={} label_px={}",
+            label::scaled(icon::SIZE, scale),
+            label::scaled(label::WIDTH, scale)
+        );
+        if !self.configured {
+            // No icons yet; the first configure draws at the new scale.
+            self.free_rasters();
+            return;
+        }
+        self.layer_teardown();
+        self.free_rasters();
+        let entries = std::mem::take(&mut self.entries);
+        self.sync(entries, qh);
+        self.layer.commit();
+    }
+
+    fn free_rasters(&mut self) {
+        for (_, buffer) in std::mem::take(&mut self.rasters).into_values() {
+            if let Some(buffer) = buffer {
+                buffer.destroy();
+            }
+        }
     }
 
     /// The icon grid of the last configure's size.
@@ -752,13 +811,18 @@ impl LayerShellHandler for State {
 }
 
 impl CompositorHandler for State {
+    /// The integer scale; used only without `wp_fractional_scale_v1`.
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
     ) {
+        let integer = self.fractional_manager.is_none() && self.viewporter.is_some();
+        if integer && surface == self.layer.wl_surface() {
+            self.set_scale(factor.max(1) as u32 * 120, qh);
+        }
     }
 
     fn transform_changed(
@@ -858,6 +922,22 @@ impl ProvidesRegistryState for State {
 
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
+delegate_noop!(State: WpFractionalScaleManagerV1);
+
+impl Dispatch<WpFractionalScaleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.set_scale(scale, qh);
+        }
+    }
+}
 delegate_noop!(State: WpSinglePixelBufferManagerV1);
 // Background, icon, highlight, label, edit and menu buffers are never written after creation, so `release` needs no action.
 delegate_noop!(State: ignore WlBuffer);

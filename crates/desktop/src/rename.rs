@@ -227,11 +227,11 @@ impl State {
         let Ok(font) = FontRef::try_from_slice(&edit.font) else {
             return;
         };
-        let label = label::render_edit(&font, &edit.text.chars, edit.text.caret);
+        let label = label::render_edit(&font, &edit.text.chars, edit.text.caret, self.scale);
         let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
-        let buffer = shm_buffer(&self.shm, label::WIDTH, label.height, fill, qh)
+        let buffer = shm_buffer(&self.shm, label.width, label.buffer_height, fill, qh)
             .expect("create edit label wl_shm buffer");
-        icon.show_label(Some(&buffer));
+        icon.show_label(Some((&buffer, label.height)));
         self.layer.commit();
         if let Some(old) = edit.buffer.replace(buffer) {
             old.destroy();

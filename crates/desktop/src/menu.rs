@@ -83,6 +83,9 @@ pub struct Menu {
     popup: Popup,
     kind: Kind,
     buffer: WlBuffer,
+    /// Shows the menu buffer (drawn at the output scale) at its logical size; `None` without
+    /// `wp_viewporter`.
+    viewport: Option<WpViewport>,
     /// The hover highlight; `None` without `wp_viewporter`.
     hover: Option<(WlSubsurface, WlSurface, WpViewport)>,
     hovered: Option<usize>,
@@ -124,12 +127,16 @@ impl State {
         if font.is_none() {
             eprintln!("warning: menu: no font");
         }
-        let pixels = label::render_menu(font.as_ref(), &labels);
+        let pixels = label::render_menu(font.as_ref(), &labels, self.scale);
         drop(font);
         drop(data);
         let h = 2 + ITEM_H * labels.len() as i32;
         let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-        let popup = shm_buffer(&self.shm, WIDTH as u32, h as u32, fill, qh).and_then(|buffer| {
+        let (bw, bh) = (
+            label::scaled(WIDTH as u32, self.scale),
+            label::scaled(h as u32, self.scale),
+        );
+        let popup = shm_buffer(&self.shm, bw, bh, fill, qh).and_then(|buffer| {
             match self.menu_popup(pointer, (x, y), h, serial, qh) {
                 Ok(popup) => Ok((popup, buffer)),
                 Err(e) => {
@@ -142,6 +149,11 @@ impl State {
             Ok(made) => made,
             Err(e) => return eprintln!("warning: menu: {e}"),
         };
+        let viewport = self.viewporter.as_ref().map(|viewporter| {
+            let viewport = viewporter.get_viewport(popup.wl_surface(), qh, ());
+            viewport.set_destination(WIDTH, h);
+            viewport
+        });
         let hover = self.viewporter.as_ref().map(|viewporter| {
             let (subsurface, surface) = self
                 .subcompositor
@@ -166,6 +178,7 @@ impl State {
             popup,
             kind,
             buffer,
+            viewport,
             hover,
             hovered: None,
         });
@@ -290,6 +303,9 @@ impl State {
             viewport.destroy();
             subsurface.destroy();
             surface.destroy();
+        }
+        if let Some(viewport) = menu.viewport {
+            viewport.destroy();
         }
         // Destroys the xdg_popup, then the xdg_surface and the wl_surface.
         drop(menu.popup);

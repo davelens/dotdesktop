@@ -1864,6 +1864,20 @@ fi
 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/out" >"$tmp/run.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run.log" '^configured [0-9]+x[0-9]+$' || fail "connection loss: no configure"
+
+# Scale: a fractional output scale makes the icons again with rasters and labels drawn at it.
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" output '*' scale 1.5 >/dev/null
+after "$mark" '^icons=8 ' || fail "scale: no new icons"
+in_order "$mark" "scale 180/120 icon_px=96 label_px=144" "icons=8 rasters=1 labels=$out_labels"
+n=$(tail -n +$((mark + 1)) "$tmp/run.log" | grep -c '^icon ' || true)
+[[ $n -eq 8 ]] || fail "scale: $n 'icon' lines"
+quiet_after "$mark" '^(positions saved=|remove |layer closed)'
+kill -0 "$desk_pid" || fail "scale: the desktop exited"
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "scale: positions file changed"
+grep -E '^(scale |resize |icons=)' < <(tail -n +$((mark + 1)) "$tmp/run.log") | sed 's/^/smoke: run: /'
+echo "smoke: scale ok"
+
 kill -TERM "$sway_pid"
 wait "$sway_pid" || true
 sway_pid=

@@ -98,6 +98,14 @@ mod tests {
     }
 
     #[test]
+    fn svg_fixture_at_physical_size() {
+        let pixels = load(&fixture("scalable/mimetypes/text-x-generic.svg"), 85).unwrap();
+        assert_eq!(pixels.len(), 85 * 85 * 4);
+        let i = (42 * 85 + 42) * 4;
+        assert_eq!(&pixels[i..i + 4], [0x69, 0xA2, 0x26, 0xFF]);
+    }
+
+    #[test]
     fn png_fixture_scaled() {
         let pixels = load(&fixture("48x48/places/folder.png"), 64).unwrap();
         assert_eq!(pixels.len(), 64 * 64 * 4);
