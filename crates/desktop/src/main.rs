@@ -308,11 +308,22 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             })
             .map_err(|e| e.error)?;
     }
-    while !state.exit {
-        event_loop.dispatch(None, &mut state)?;
+    let result: Result<(), Box<dyn Error>> = loop {
+        if state.exit {
+            break conn.roundtrip().map(drop).map_err(Into::into);
+        }
+        if let Err(e) = event_loop.dispatch(None, &mut state) {
+            break Err(e.into());
+        }
         state.selection_cleared();
+    };
+    if let Err(e) = result {
+        if let Some(e) = conn.protocol_error() {
+            eprintln!("error: wayland protocol error: {e}");
+            return Ok(ExitCode::FAILURE);
+        }
+        eprintln!("compositor connection lost: {e}");
     }
-    conn.roundtrip()?;
     Ok(ExitCode::SUCCESS)
 }
 

@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SWAY_BIN=${SWAY_BIN:-sway}
+NIRI_BIN=${NIRI_BIN:-niri}
 if ! command -v "$SWAY_BIN" >/dev/null; then
   echo "smoke: skip (sway not found)"
   exit 0
@@ -19,10 +20,12 @@ keys_pid=
 drop_pid=
 drag_pid=
 clip_pid=
+niri_pid=
+niri_desk_pid=
 
 cleanup() {
   # Only the PIDs this script started.
-  for pid in $band_pid $keys_pid $drop_pid $drag_pid $clip_pid $desk_pid $fm1_pid $sway_pid $bus_pid; do
+  for pid in $band_pid $keys_pid $drop_pid $drag_pid $clip_pid $desk_pid $fm1_pid $niri_desk_pid $niri_pid $sway_pid $bus_pid; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
@@ -1795,5 +1798,65 @@ status=0
 wait "$desk_pid" || status=$?
 desk_pid=
 [[ $status -eq 0 ]] || fail "output choice: exit $status after SIGTERM"
+mv "$tmp/run.log" "$tmp/run4.log"
+
+# Compositor matrix: a desktop under niri nested in the private Sway. niri inherits SWAYSOCK, so
+# the desktop must still detect niri; niri's exit ends the desktop with exit 0.
+if ! command -v "$NIRI_BIN" >/dev/null; then
+  echo "smoke: skip niri (niri not found)"
+else
+  printf 'xwayland-satellite {\n    off\n}\n' >"$tmp/niri.kdl"
+  # niri does not kill its command's processes at exit, so sh records the desktop's exit status.
+  env -u NIRI_SOCKET "$NIRI_BIN" -c "$tmp/niri.kdl" -- sh -c '
+    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$2/home" XDG_DATA_DIRS="$3" XDG_CONFIG_DIRS="$2/xdg" "$1" --desktop "$2/out" >"$2/niri-run.log" 2>&1 &
+    pid=$!
+    echo "$pid" >"$2/niri-desk.pid"
+    status=0
+    wait "$pid" || status=$?
+    echo "exit=$status" >>"$2/niri-run.log"' sh "$bin" "$tmp" "$share" >"$tmp/niri.log" 2>&1 &
+  niri_pid=$!
+  wait_for "$tmp/niri-run.log" '^configured [0-9]+x[0-9]+$' || fail "niri: no configure"
+  niri_desk_pid=$(cat "$tmp/niri-desk.pid")
+  for line in "compositor=niri" "icons=8 rasters=1 labels=$out_labels"; do
+    grep -qxF -- "$line" "$tmp/niri-run.log" || fail "niri: run log lacks '$line'"
+  done
+  [[ $(cat "$pos_file") == "$shrunk" ]] || fail "niri: positions file changed"
+  echo "smoke: niri rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$niri_desk_pid/status")"
+  grep -E '^(compositor=|background=|configured )' "$tmp/niri-run.log" | sed 's/^/smoke: niri: /'
+  echo "smoke: niri ok"
+
+  kill -TERM "$niri_pid"
+  status=0
+  wait "$niri_pid" || status=$?
+  niri_pid=
+  [[ $status -eq 0 ]] || fail "niri: exit $status after SIGTERM"
+  wait_for "$tmp/niri-run.log" '^exit=' || fail "niri connection loss: the desktop did not exit"
+  niri_desk_pid=
+  grep -qx 'exit=0' "$tmp/niri-run.log" || fail "niri connection loss: $(grep '^exit=' "$tmp/niri-run.log")"
+  n=$(grep -c '^compositor connection lost: ' "$tmp/niri-run.log" || true)
+  [[ $n -eq 1 ]] || fail "niri connection loss: $n 'compositor connection lost' lines"
+  ! grep -q '^Error:' "$tmp/niri-run.log" || fail "niri connection loss: an 'Error:' line"
+  tail -n 3 "$tmp/niri-run.log" | sed 's/^/smoke: niri: /'
+  echo "smoke: niri connection loss ok"
+fi
+
+# Connection loss: the end of the private Sway ends a fifth desktop with exit 0. Last block: it
+# ends the Sway.
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/out" >"$tmp/run.log" 2>&1 &
+desk_pid=$!
+wait_for "$tmp/run.log" '^configured [0-9]+x[0-9]+$' || fail "connection loss: no configure"
+kill -TERM "$sway_pid"
+wait "$sway_pid" || true
+sway_pid=
+status=0
+wait "$desk_pid" || status=$?
+desk_pid=
+[[ $status -eq 0 ]] || fail "connection loss: exit $status"
+n=$(grep -c '^compositor connection lost: ' "$tmp/run.log" || true)
+[[ $n -eq 1 ]] || fail "connection loss: $n 'compositor connection lost' lines"
+! grep -q '^Error:' "$tmp/run.log" || fail "connection loss: an 'Error:' line"
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "connection loss: positions file changed"
+tail -n 3 "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: connection loss ok"
 
 echo "smoke: ok"

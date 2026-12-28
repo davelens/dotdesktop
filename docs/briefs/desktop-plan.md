@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M5d — compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri
+Next: none — complete
 
 ## Ask
 
@@ -30,7 +30,7 @@ Next: M5d — compositor matrix and M5 gate: nested niri detection fix, clean ex
 - The desktop stays transparent above the wallpaper tool (approved by delegation: the RUST.md memory design depends on it; the user did not object).
 - Toolchain pinned to Rust 1.100.1 in `rust-toolchain.toml` (approved by delegation: the installed mise toolchain).
 - RSS is measured and recorded at each milestone, with no upper limit (approved by delegation: no ceiling asked).
-- The multi-output behavior is decided by the user at M5 (approved by delegation). Taken at M5 while the user was away: icons on one output, the other outputs show only the wallpaper (approved by delegation (user AFK), reasons and rejected options in the [M5a brief](desktop-m5a-goal.md#decisions); the user can change it at the M5 gate).
+- The multi-output behavior is decided by the user at M5 (approved by delegation). Taken at M5 while the user was away: icons on one output, the other outputs show only the wallpaper (approved by delegation (user AFK), reasons and rejected options in the [M5a brief](desktop-m5a-goal.md#decisions); the user can change it at the M5 gate). The user kept it at the M5 gate (2026-12-28, [M5d Outcome](desktop-m5d-goal.md#outcome)).
 - Hyprland is not in the compositor matrix until it is installed (approved by delegation).
 
 ## Milestones
@@ -189,14 +189,16 @@ Follow-ups (from the [M4d Outcome](desktop-m4d-goal.md#outcome)):
 - The menu reads the font file at each open (as F2) and frees it after the draw.
 - `popup_done` from the compositor is not driven by the smoke test.
 
-### M5 — Outputs (open)
+### M5 — Outputs (done)
+
+Done 2026-12-28: evidence in the [M5d Outcome](desktop-m5d-goal.md#outcome) (`bin/check` exit 0, the user's Nautilus hand check on Sway 1.12 and nested niri 26.04, `rss_kb` 14712 – 14900 for the first desktop and 12248 – 12840 under nested niri in the debug build).
 
 Multi-output behavior (icons on one output, see Decisions), compositor matrix on each installed compositor (Sway, niri). Accept: `bin/check` exit 0; the user confirms on each compositor in the matrix. Slices: M5a, M5b, M5c, M5d (cut in the [M5a brief](desktop-m5a-goal.md#slicing), approved by delegation (user AFK)).
 
 Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 
-- Bug: nested niri is detected as `compositor=sway`. `Compositor::detect` checks `SWAYSOCK` first, and the nested niri inherits it from the outer Sway. Possible fix: trust `NIRI_SOCKET` first when its file name contains `.<WAYLAND_DISPLAY>.` (niri names it `niri.<display>.<pid>.sock`).
-- When the compositor quits, the desktop exits with `Error: OtherError(IoError(… BrokenPipe …))`. The connection loss is expected; the message can be cleaner.
+- Done in [M5d](desktop-m5d-goal.md): Bug: nested niri is detected as `compositor=sway`. `Compositor::detect` checks `SWAYSOCK` first, and the nested niri inherits it from the outer Sway. Possible fix: trust `NIRI_SOCKET` first when its file name contains `.<WAYLAND_DISPLAY>.` (niri names it `niri.<display>.<pid>.sock`).
+- Done in [M5d](desktop-m5d-goal.md): When the compositor quits, the desktop exits with `Error: OtherError(IoError(… BrokenPipe …))`. The connection loss is expected; the message can be cleaner.
 
 Follow-ups (from the [M5a Outcome](desktop-m5a-goal.md#outcome)):
 
@@ -217,6 +219,14 @@ Follow-ups (from the [M5c Outcome](desktop-m5c-goal.md#outcome)):
 - A name change through `update_output` is ignored: only the name at `new_output` is compared.
 - The move back is by name only; a compositor that gives a returning output a new name (or that lacks `wl_output` version 4 and `zxdg_output_v1` version 2 names) does not move the desktop back.
 - At start with `--output`, the first surface (compositor's choice) gets a configure that SCTK ignores after the move; one surface with no buffer is made and destroyed at once.
+
+Follow-ups (from the [M5d Outcome](desktop-m5d-goal.md#outcome)):
+
+- The dependency's `Io error: <error>` line (wayland-backend 0.3.17 `eprintln!` without its `log` feature) still comes before `compositor connection lost: <error>`.
+- The protocol-error path (`error: wayland protocol error: …`, exit 1) is not driven by a test.
+- The smoke test runs niri only nested (winit backend, one window-size output); niri on its own DRM backend is checked only by hand.
+- Hyprland is not in the matrix (not installed).
+- An outgoing drag to Nautilus on Sway logged one `dnd source error Broken pipe (os error 32)` (Nautilus closed one of its repeated `text/uri-list` reads early); the drag still ended with `dnd source finished`. Not reproduced in a test.
 
 ## Slices
 
@@ -248,12 +258,12 @@ Follow-ups (from the [M5c Outcome](desktop-m5c-goal.md#outcome)):
 | M5a | Output size: a configure with a new size re-lays out the grid; icons outside it take the first free cells; the selection stays | M4d | [brief](desktop-m5a-goal.md) | done |
 | M5b | Output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit | M5a | [brief](desktop-m5b-goal.md) | done |
 | M5c | Output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back | M5b | [brief](desktop-m5c-goal.md) | done |
-| M5d | Compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri | M5c | — | open |
+| M5d | Compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri | M5c | [brief](desktop-m5d-goal.md) | done |
 
 ## Done when
 
 The last slice's acceptance checklist adds these and removes this plan's line from `AGENTS.md`.
 
-1. Every milestone above reads `(done)` with a link to its last slice's evidence — Check: `grep -c '(open)' docs/briefs/desktop-plan.md`. Pass: `0`.
+1. Every milestone above reads `(done)` with a link to its last slice's evidence — Check: `grep -c '^### .*(open)' docs/briefs/desktop-plan.md`. Pass: `0`. (M5d: the earlier pattern `'(open)'` matched this check line itself.)
 2. The full check passes — Check: `bin/check`. Pass: exit 0.
 3. The user confirms drag and drop with Nautilus in both directions on each compositor in the matrix — Check: the user's confirmation, recorded in the last slice's Outcome. Pass: confirmed.

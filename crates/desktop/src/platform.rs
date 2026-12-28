@@ -18,6 +18,14 @@ pub enum Compositor {
 impl Compositor {
     /// First match of the RUST.md "Compositor identity" table.
     pub fn detect(env: impl Fn(&str) -> Option<String>) -> Compositor {
+        // niri names its socket `niri.<display>.<pid>.sock`, so only a `NIRI_SOCKET` of the
+        // current display wins over an inherited `SWAYSOCK` (niri nested in Sway).
+        if let (Some(socket), Some(display)) = (env("NIRI_SOCKET"), env("WAYLAND_DISPLAY")) {
+            let name = |p: &str| p.rsplit('/').next().unwrap_or_default().to_string();
+            if name(&socket).contains(&format!(".{}.", name(&display))) {
+                return Compositor::Niri;
+            }
+        }
         for (var, compositor) in [
             ("SWAYSOCK", Compositor::Sway),
             ("HYPRLAND_INSTANCE_SIGNATURE", Compositor::Hyprland),
@@ -175,6 +183,38 @@ mod tests {
         assert_eq!(
             detect(&[("NIRI_SOCKET", "/run/niri.sock")]),
             Compositor::Niri
+        );
+    }
+
+    #[test]
+    fn nested_niri_under_sway_is_niri() {
+        assert_eq!(
+            detect(&[
+                ("SWAYSOCK", "/run/user/1000/sway-ipc.1000.1.sock"),
+                ("NIRI_SOCKET", "/run/user/1000/niri.wayland-3.2.sock"),
+                ("WAYLAND_DISPLAY", "wayland-3"),
+            ]),
+            Compositor::Niri
+        );
+    }
+
+    #[test]
+    fn niri_socket_of_another_display_is_not_first() {
+        assert_eq!(
+            detect(&[
+                ("SWAYSOCK", "/run/user/1000/sway-ipc.1000.1.sock"),
+                ("NIRI_SOCKET", "/run/user/1000/niri.wayland-1.2.sock"),
+                ("WAYLAND_DISPLAY", "wayland-3"),
+            ]),
+            Compositor::Sway
+        );
+        assert_eq!(
+            detect(&[
+                ("SWAYSOCK", "/run/user/1000/sway-ipc.1000.1.sock"),
+                ("NIRI_SOCKET", "/run/user/1000/niri.wayland-10.2.sock"),
+                ("WAYLAND_DISPLAY", "wayland-1"),
+            ]),
+            Compositor::Sway
         );
     }
 

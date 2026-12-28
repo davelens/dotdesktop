@@ -156,6 +156,7 @@ Compositor identity (first match):
 
 | Check | Compositor |
 |---|---|
+| `NIRI_SOCKET` and `WAYLAND_DISPLAY` are set, and the file name of `NIRI_SOCKET` contains `.<file name of WAYLAND_DISPLAY>.` (niri names its socket `niri.<display>.<pid>.sock`; a niri nested in Sway inherits `SWAYSOCK`) (M5d) | niri |
 | `SWAYSOCK` is set | Sway |
 | `HYPRLAND_INSTANCE_SIGNATURE` is set | Hyprland |
 | `NIRI_SOCKET` is set | niri |
@@ -184,7 +185,7 @@ impl Quirks {
 |---|---|---|
 | Sway | Primary | Development session now |
 | Hyprland | Second | Popular. Has layer-shell |
-| niri | Second | Has layer-shell |
+| niri | Second | Has layer-shell. The smoke test runs niri nested in the private headless Sway (winit backend, `-c` with a test config) and skips it with a message when niri is not installed (M5d) |
 | KWin (Plasma) | Later | Has layer-shell. `plasmashell` draws its own desktop icons, so only useful without the Plasma desktop |
 | labwc, river, Wayfire | Later | wlroots-based like Sway. Expected to need few or no quirks |
 | COSMIC | Later | Has layer-shell. `cosmic-files` can draw its own desktop icons |
@@ -274,7 +275,7 @@ The transfer formats are in `fileops` because the future file manager needs the 
 2. **Interaction.** Selection, rubber band, keyboard navigation, rename (layer-shell keyboard interactivity `on_demand`), saved positions.
 3. **Drag and drop.** dnd core, `DndEvent` hooks, URI list format, desktop handlers. Both directions with Nautilus, move on the desktop, copy and move actions.
 4. **File operations.** Clipboard copy, cut and paste with the GNOME clipboard format. Trash. Context menu as an `xdg_popup` with the layer surface as parent.
-5. **Multi-output.** Icons on one output; the other outputs show only the wallpaper (open question 2). A layer configure with a new output size re-lays out the grid (M5a): icons below the last row take the first free cells. A closed layer surface (its output goes) is made again on the compositor's choice of output with the icons in their saved cells; with no output left the desktop waits for the next `wl_output` (M5b). `--output <name>` puts the desktop on the `wl_output` with that name; when that output goes, the desktop goes to the compositor's choice, and it moves back when that output comes back (M5c).
+5. **Multi-output.** Icons on one output; the other outputs show only the wallpaper (open question 2). A layer configure with a new output size re-lays out the grid (M5a): icons below the last row take the first free cells. A closed layer surface (its output goes) is made again on the compositor's choice of output with the icons in their saved cells; with no output left the desktop waits for the next `wl_output` (M5b). `--output <name>` puts the desktop on the `wl_output` with that name; when that output goes, the desktop goes to the compositor's choice, and it moves back when that output comes back (M5c). Compositor matrix: Sway 1.12 and nested niri 26.04; a lost compositor connection ends the desktop with one line `compositor connection lost: <error>` and exit 0, a Wayland protocol error with exit 1 (M5d).
 
 ## Risks
 

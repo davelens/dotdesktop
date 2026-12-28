@@ -10,6 +10,7 @@
 
 - `bin/check` runs, in order: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, then the headless Sway smoke tests.
 - The smoke tests skip with a message when `sway` is not installed. They never fail silently.
+- The smoke tests include a nested niri block (niri in the private headless Sway, `-c "$tmp/niri.kdl"`, `NIRI_SOCKET` unset). Without niri it prints `smoke: skip niri (niri not found)` and the other blocks run (`NIRI_BIN` as `SWAY_BIN`).
 - Every slice ends with `bin/check` exit 0.
 
 ## Rules
