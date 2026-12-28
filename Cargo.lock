@@ -170,7 +170,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dotdesktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "calloop",
@@ -236,7 +236,7 @@ checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
 
 [[package]]
 name = "fileops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "rustix",

@@ -4,7 +4,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
-First release, planned as 0.1.0.
+## [0.2.0] - 2026-12-28
+
+First tagged release.
 
 ### Added
 
@@ -19,3 +21,6 @@ First release, planned as 0.1.0.
 - Output changes: re-layout on a new size, a move to another output when an output goes, and `--output <name>`.
 - A clean exit (status 0) when the compositor connection ends; `--version`.
 - Arch (`PKGBUILD`, systemd user unit) and Void (`xbps-src` template) packaging.
+
+[Unreleased]: https://github.com/davelens/dotdesktop/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/davelens/dotdesktop/releases/tag/v0.2.0
