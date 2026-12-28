@@ -1,0 +1,15 @@
+[Unit]
+Description=Desktop icon layer for Wayland compositors
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/dotdesktop
+# A lost compositor connection exits 0, so only crashes and protocol errors restart it.
+Restart=on-failure
+# Apps opened from the desktop are children in this cgroup; a stop must not kill them.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

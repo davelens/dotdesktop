@@ -1,0 +1,47 @@
+# Builds the committed HEAD of this repository: cd packaging/arch && makepkg -si
+pkgname=dotdesktop-git
+_name=dotdesktop
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Memory-friendly desktop icon layer for wlr-layer-shell Wayland compositors'
+arch=('x86_64' 'aarch64')
+# shortcut: no license chosen yet, set the SPDX identifier when the project gets a LICENSE file
+license=('unknown')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'fontconfig' 'shared-mime-info')
+makedepends=('cargo' 'git')
+optdepends=('adwaita-icon-theme: file type icons (placeholders without it)')
+provides=("$_name")
+conflicts=("$_name")
+source=("$_name::git+file://${startdir%/packaging/arch}")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$_name"
+  printf '%s.r%s.g%s' \
+    "$(sed -n 's/^version = "\(.*\)"/\1/p' crates/desktop/Cargo.toml)" \
+    "$(git rev-list --count HEAD)" \
+    "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_name"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_name"
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p dotdesktop
+}
+
+check() {
+  cd "$_name"
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$_name"
+  install -Dm755 -t "$pkgdir/usr/bin/" "target/release/$_name"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user/" contrib/systemd/dotdesktop.service
+}
