@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Added
 
 - The context menu, the selection highlight and the label font follow the active dotshell theme (menu: `bgBase`, `bgBorder`, `textPrimary`, `bgCardHover`; highlight: `accent` at 50 %; font: `fontFamily`). A theme change (`dshell theme set`, or an edit of the theme file) shows at once. Without dotshell the built-in look stays.
@@ -31,5 +33,6 @@ First tagged release.
 - A clean exit (status 0) when the compositor connection ends; `--version`.
 - Arch (`PKGBUILD`, systemd user unit) and Void (`xbps-src` template) packaging.
 
-[Unreleased]: https://github.com/davelens/dotdesktop/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/davelens/dotdesktop/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/davelens/dotdesktop/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/davelens/dotdesktop/releases/tag/v0.2.0

@@ -4,6 +4,6 @@ members = ["crates/desktop", "crates/fileops"]
 
 # The single source of the version: the release tag is v<version>.
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
