@@ -19,6 +19,21 @@ use rustix::{
 
 use crate::{data_home, file_uri};
 
+/// Puts the trashed entry `trashed` (in `<trash>/files`) back at `original`, never over an
+/// existing name, then removes its `.trashinfo`. The entry is back once this returns `Ok`; a
+/// `.trashinfo` that cannot be removed stays (an orphan file managers ignore).
+pub fn restore(trashed: &Path, original: &Path) -> io::Result<()> {
+    crate::move_to(trashed, original)?;
+    if let (Some(name), Some(trash_dir)) =
+        (trashed.file_name(), trashed.parent().and_then(Path::parent))
+    {
+        let mut info_name = name.to_owned();
+        info_name.push(".trashinfo");
+        let _ = fs::remove_file(trash_dir.join("info").join(info_name));
+    }
+    Ok(())
+}
+
 /// `$XDG_DATA_HOME/Trash`.
 pub fn home_trash(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     data_home(env).map(|d| d.join("Trash"))
@@ -124,7 +139,7 @@ mod tests {
         path::{Path, PathBuf},
     };
 
-    use super::{deletion_date, home_trash, info_text, trash, trash_name};
+    use super::{deletion_date, home_trash, info_text, restore, trash, trash_name};
     use crate::{file_uri, test_util::TempDir};
 
     fn mode(path: &Path) -> u32 {
@@ -267,5 +282,33 @@ mod tests {
         let err = trash(&tmp.0.join("gone.txt"), &trash_dir).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::NotFound);
         assert!(info_names(&trash_dir).is_empty());
+    }
+
+    #[test]
+    fn restore_puts_back_and_removes_info() {
+        let tmp = TempDir::new("trash_restore");
+        let (path, trash_dir) = (tmp.0.join("a.txt"), tmp.0.join("Trash"));
+        fs::write(&path, "one").unwrap();
+        let trashed = trash(&path, &trash_dir).unwrap();
+        restore(&trashed, &path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+        assert!(!trashed.exists());
+        assert!(!trash_dir.join("info/a.txt.trashinfo").exists());
+    }
+
+    #[test]
+    fn restore_never_over_a_name() {
+        let tmp = TempDir::new("trash_restore_taken");
+        let (path, trash_dir) = (tmp.0.join("a.txt"), tmp.0.join("Trash"));
+        fs::write(&path, "old").unwrap();
+        let trashed = trash(&path, &trash_dir).unwrap();
+        fs::write(&path, "new").unwrap();
+        assert_eq!(
+            restore(&trashed, &path).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&trashed).unwrap(), "old");
+        assert!(trash_dir.join("info/a.txt.trashinfo").exists());
     }
 }

@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file. The format foll
 - New Folder and New Text File in the desktop context menu: an empty `New Folder` or `New Text File.txt` (numbered when the name is taken) at the right-click position, selected and ready to rename, with the name before the extension selected so typing replaces it.
 - Folder icons take the dotshell theme's accent colour: their main colour becomes the accent, their shading and emblems a variation of it. A theme change recolours them at once. Without dotshell the icon theme's own folders stay.
 - Paste on the desktop saves an image from the clipboard (a browser's or a screenshot tool's copy) as a new file `image.<ext>` at the right-click position, selected and ready to rename with `image` selected.
+- Undo (Ctrl+Z) and redo (Ctrl+Shift+Z) of the desktop's own actions, the last 50 steps: icon moves, file moves and copies by drop or paste, renames, new entries and Move to Trash. Undo of a copy or a new entry moves it to the trash; nothing is ever overwritten.
 
 ### Changed
 

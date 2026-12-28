@@ -14,7 +14,7 @@
 //! setup error.
 //! Keys: `dnd_client --keys <step>...` types through a virtual keyboard with a fixed `us` keymap.
 //! Steps: `up`, `down`, `left`, `right`, `enter`, `escape`, `f2`, `home`, `backspace`, `delete`,
-//! `ctrl+<a-z>`, `ctrl+click:<x>:<y>`, `click:<x>:<y>`, `rclick:<x>:<y>` (right click),
+//! `ctrl+<a-z>`, `ctrl+shift+<a-z>`, `ctrl+click:<x>:<y>`, `click:<x>:<y>`, `rclick:<x>:<y>` (right click),
 //! `move:<x>:<y>` (motion only), `wait:<ms>` (a pause that keeps the virtual devices) and `type:<text>` (chars `a`–`z`, `0`–`9` and `.`). Exit:
 //! 0 after the steps, 2 on a setup error.
 
@@ -89,6 +89,7 @@ const KEY_ESC: u32 = 1;
 const KEY_BACKSPACE: u32 = 14;
 const KEY_ENTER: u32 = 28;
 const KEY_LEFTCTRL: u32 = 29;
+const KEY_LEFTSHIFT: u32 = 42;
 const KEY_F2: u32 = 60;
 const KEY_HOME: u32 = 102;
 const KEY_UP: u32 = 103;
@@ -125,7 +126,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             "       dnd_client --keys <up|down|left|right|enter|escape|f2|home|backspace|delete|"
         );
         eprintln!(
-            "                          ctrl+<a-z>|ctrl+click:<x>:<y>|click:<x>:<y>|rclick:<x>:<y>|"
+            "                          ctrl+<a-z>|ctrl+shift+<a-z>|ctrl+click:<x>:<y>|click:<x>:<y>|rclick:<x>:<y>|"
         );
         eprintln!("                          move:<x>:<y>|wait:<ms>|type:<[a-z0-9.]+>>...");
         return Ok(ExitCode::from(2));
@@ -237,6 +238,7 @@ enum KeyStep {
     Type(Vec<u32>),
     /// A press and release of this evdev key code with Control held.
     Ctrl(u32),
+    CtrlShift(u32),
     /// A left click at this output position with Control held.
     CtrlClick(u32, u32),
     /// A left click at this output position.
@@ -277,6 +279,10 @@ fn key_step(arg: &str) -> Option<KeyStep> {
         "backspace" => KEY_BACKSPACE,
         "delete" => KEY_DELETE,
         _ => {
+            let mut letter = arg.strip_prefix("ctrl+shift+").unwrap_or_default().chars();
+            if let (Some(c @ 'a'..='z'), None) = (letter.next(), letter.next()) {
+                return Some(KeyStep::CtrlShift(char_code(c)?));
+            }
             let mut letter = arg.strip_prefix("ctrl+").unwrap_or_default().chars();
             if let (Some(c @ 'a'..='z'), None) = (letter.next(), letter.next()) {
                 return Some(KeyStep::Ctrl(char_code(c)?));
@@ -445,7 +451,7 @@ fn virtual_keyboard(
     manager: &ZwpVirtualKeyboardManagerV1,
     seat: &WlSeat,
     qh: &QueueHandle<Client>,
-) -> Result<(ZwpVirtualKeyboardV1, u32), Box<dyn Error>> {
+) -> Result<(ZwpVirtualKeyboardV1, u32, u32), Box<dyn Error>> {
     use xkbcommon::xkb;
     let mut ctx =
         xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES | xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
@@ -471,7 +477,8 @@ fn virtual_keyboard(
     // 1: xkb_v1.
     keyboard.keymap(1, file.as_fd(), text.len() as u32);
     let ctrl = 1 << keymap.mod_get_index(xkb::MOD_NAME_CTRL);
-    Ok((keyboard, ctrl))
+    let shift = 1 << keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+    Ok((keyboard, ctrl, shift))
 }
 
 /// Each step waits for the event that it names.
@@ -530,8 +537,8 @@ struct Client {
     target: (u32, u32),
     /// Band: the points after `target`; send: the `--via` points before it.
     points: Vec<(u32, u32)>,
-    /// Keys: the virtual keyboard and its Control modifier mask.
-    keyboard: Option<(ZwpVirtualKeyboardV1, u32)>,
+    /// Keys: the virtual keyboard and its Control and Shift modifier masks.
+    keyboard: Option<(ZwpVirtualKeyboardV1, u32, u32)>,
     steps: Vec<KeyStep>,
     conn: Connection,
     qh: QueueHandle<Client>,
@@ -621,7 +628,7 @@ impl Client {
     /// wlroots does not update the modifiers from a virtual keyboard's keys, so the modifiers
     /// are sent too, as `wtype` does.
     fn key_step(&mut self, step: KeyStep) -> bool {
-        let Some((keyboard, ctrl)) = self.keyboard.clone() else {
+        let Some((keyboard, ctrl, shift)) = self.keyboard.clone() else {
             return false;
         };
         let start = self.start;
@@ -652,6 +659,16 @@ impl Client {
                 keyboard.modifiers(ctrl, 0, 0, 0);
                 key(code, 1);
                 key(code, 0);
+                key(KEY_LEFTCTRL, 0);
+                keyboard.modifiers(0, 0, 0, 0);
+            }
+            KeyStep::CtrlShift(code) => {
+                key(KEY_LEFTCTRL, 1);
+                key(KEY_LEFTSHIFT, 1);
+                keyboard.modifiers(ctrl | shift, 0, 0, 0);
+                key(code, 1);
+                key(code, 0);
+                key(KEY_LEFTSHIFT, 0);
                 key(KEY_LEFTCTRL, 0);
                 keyboard.modifiers(0, 0, 0, 0);
             }

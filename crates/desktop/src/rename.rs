@@ -12,7 +12,9 @@ use smithay_client_toolkit::{
     shell::WaylandSurface,
 };
 
-use crate::{State, keys::KeyAction, label, positions, select::press_changes, shm_buffer};
+use crate::{
+    State, keys::KeyAction, label, positions, select::press_changes, shm_buffer, undo::Op,
+};
 
 pub struct Text {
     pub chars: Vec<char>,
@@ -172,6 +174,7 @@ impl State {
             Err(e) => return eprintln!("warning: {}: {e}", action.name()),
         };
         println!("new uri={}", fileops::file_uri(&path));
+        self.history.record(Op::Trash(vec![path.clone()]));
         self.show_new(&path, at, qh);
     }
 
@@ -264,6 +267,11 @@ impl State {
                     Ok(new_path) => new_path,
                     Err(e) => return eprintln!("warning: rename {} to {text}: {e}", edit.uri),
                 };
+                let undo = Op::Move(vec![(
+                    new_path.clone(),
+                    icon.entry.path.clone(),
+                    Some(icon.cell),
+                )]);
                 println!(
                     "rename uri={} to={}",
                     edit.uri,
@@ -276,6 +284,7 @@ impl State {
                 {
                     self.saved.insert(name.to_string_lossy().into_owned(), cell);
                 }
+                self.history.record(undo);
                 self.rename_end();
                 // Without waiting for the watch; its later wakeup keeps all icons.
                 let entries = fileops::list(&self.desktop).unwrap_or_else(|e| {

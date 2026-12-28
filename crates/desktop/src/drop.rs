@@ -17,7 +17,7 @@ use smithay_client_toolkit::reexports::client::{
 };
 use smithay_client_toolkit::shell::WaylandSurface;
 
-use crate::{State, positions};
+use crate::{State, positions, undo::Op};
 
 impl State {
     /// The folder icon whose grid cell is under `pos` and whose URI is not in `skip`.
@@ -84,10 +84,17 @@ impl State {
         let mut free = positions::cells_from(grid.cell_at(pos), grid.columns, grid.rows)
             .filter(|cell| !taken.contains(cell));
         let moving = action.contains(DndAction::Move);
+        let mut done = Vec::new();
         for uri in uris {
-            let Some(target) = transfer_one("drop", uri, &dest, moving) else {
+            let Some(source) = fileops::file_path(uri) else {
+                eprintln!("warning: drop {uri}: not a local file");
                 continue;
             };
+            let from_cell = self.cell_of(&source);
+            let Some(target) = transfer_one("drop", &source, uri, &dest, moving) else {
+                continue;
+            };
+            done.push((target.clone(), source, from_cell));
             if folder.is_some() {
                 continue;
             }
@@ -97,6 +104,22 @@ impl State {
                 .expect("cells continue right of the last column");
             self.dropped.insert(name.into_owned(), cell);
         }
+        self.record_transfer(done, moving);
+    }
+
+    /// The undo step of a drop or paste: moved entries go back (to their desktop cell, when they
+    /// came from the desktop), copies go to the trash. `done` holds target, source and the
+    /// source's desktop cell.
+    fn record_transfer(
+        &mut self,
+        done: Vec<(PathBuf, PathBuf, Option<positions::Cell>)>,
+        moving: bool,
+    ) {
+        let op = match moving {
+            true => Op::Move(done),
+            false => Op::Trash(done.into_iter().map(|(target, _, _)| target).collect()),
+        };
+        self.history.record(op);
     }
 
     /// Copies, or for a cut moves, the URIs of `transfer` into the desktop folder; the watch gives
@@ -108,9 +131,18 @@ impl State {
             false => "copy",
         };
         println!("paste intent={intent} uris={}", transfer.uris.len());
+        let mut done = Vec::new();
         for uri in &transfer.uris {
-            transfer_one("paste", uri, &self.desktop, moving);
+            let Some(source) = fileops::file_path(uri) else {
+                eprintln!("warning: paste {uri}: not a local file");
+                continue;
+            };
+            let from_cell = self.cell_of(&source);
+            if let Some(target) = transfer_one("paste", &source, uri, &self.desktop, moving) {
+                done.push((target, source, from_cell));
+            }
         }
+        self.record_transfer(done, moving);
     }
 
     /// A pasted image: a new file `image.<ext>` (numbered when taken) in the desktop folder,
@@ -134,6 +166,7 @@ impl State {
                     bytes.len(),
                     fileops::file_uri(&path)
                 );
+                self.history.record(Op::Trash(vec![path.clone()]));
                 self.show_new(&path, at, qh);
             }
             Err(e) => eprintln!("warning: paste {mime}: {e}"),
@@ -144,7 +177,7 @@ impl State {
     pub fn trash_selected(&mut self) {
         let selected: Vec<_> = (self.icons.iter())
             .filter(|icon| icon.selected())
-            .map(|icon| (icon.entry.path.clone(), icon.uri.clone()))
+            .map(|icon| (icon.entry.path.clone(), icon.uri.clone(), icon.cell))
             .collect();
         if selected.is_empty() {
             return println!("trash skip selected=0");
@@ -153,27 +186,34 @@ impl State {
             return eprintln!("warning: trash: no home trash");
         };
         println!("trash uris={}", selected.len());
-        for (path, uri) in selected {
+        let mut trashed = Vec::new();
+        for (path, uri, cell) in selected {
             match fileops::trash(&path, trash) {
-                Ok(to) => println!("trash uri={uri} to={}", fileops::file_uri(&to)),
+                Ok(to) => {
+                    println!("trash uri={uri} to={}", fileops::file_uri(&to));
+                    trashed.push((to, path, Some(cell)));
+                }
                 Err(e) => eprintln!("warning: trash {uri}: {e}"),
             }
         }
+        self.history.record(Op::Restore(trashed));
     }
 }
 
-/// Copies or moves the entry of `uri` into `dest`, without overwrite; prints
+/// Copies or moves the entry at `path` (of `uri`) into `dest`, without overwrite; prints
 /// `<prefix> <copy|move> uri=… to=…` or a `warning: <prefix> <uri>: …` line. The target path on
 /// success.
-fn transfer_one(prefix: &str, uri: &str, dest: &Path, moving: bool) -> Option<PathBuf> {
-    let Some(path) = fileops::file_path(uri) else {
-        eprintln!("warning: {prefix} {uri}: not a local file");
-        return None;
-    };
+fn transfer_one(
+    prefix: &str,
+    path: &Path,
+    uri: &str,
+    dest: &Path,
+    moving: bool,
+) -> Option<PathBuf> {
     // shortcut: synchronous copy in the event loop, move it to a worker thread when large drops freeze the desktop
     let (verb, done) = match moving {
-        true => ("move", fileops::move_into(&path, dest)),
-        false => ("copy", fileops::copy_into(&path, dest)),
+        true => ("move", fileops::move_into(path, dest)),
+        false => ("copy", fileops::copy_into(path, dest)),
     };
     match done {
         Ok(target) => {
@@ -210,13 +250,16 @@ impl State {
         else {
             return println!("move skip reason=overflow uris={}", uris.len());
         };
+        let mut before = Vec::new();
         for (icon, cell) in self.icons.iter_mut().zip(cells) {
             if icon.cell != cell {
+                before.push((icon.entry.name.clone(), icon.cell));
                 icon.move_to(cell, grid);
                 let (x, y) = icon.position;
                 println!("move uri={} x={x} y={y}", icon.uri);
             }
         }
+        self.history.record(Op::Arrange(before));
         self.layer.commit();
         self.save_positions();
     }

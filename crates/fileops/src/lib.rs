@@ -14,14 +14,14 @@ pub mod watch;
 pub mod xdg;
 
 pub use apps::{App, default_app};
-pub use copy::{copy_into, move_into, same_filesystem};
+pub use copy::{copy_into, move_into, move_to, same_filesystem};
 pub use create::{create_file, create_folder, create_text_file};
 pub use desktop::{Entry, Kind, desktop_dir, list, parse_user_dirs};
 pub use icons::IconTheme;
 pub use mime::MimeDb;
 pub use rename::rename;
 pub use transfer::{GnomeCopiedFiles, Intent, Registry, Transfer, TransferFormat, UriList};
-pub use trash::{home_trash, trash};
+pub use trash::{home_trash, restore, trash};
 pub use uri::{file_path, file_uri};
 pub use watch::Watch;
 pub use xdg::{config_dirs, current_desktops, data_dirs, data_home, icon_dirs, state_home};

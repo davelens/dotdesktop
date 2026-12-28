@@ -39,6 +39,8 @@ pub enum KeyAction {
     Trash,
     NewFolder,
     NewTextFile,
+    Undo,
+    Redo,
 }
 
 impl KeyAction {
@@ -59,12 +61,14 @@ impl KeyAction {
             KeyAction::Trash => "trash",
             KeyAction::NewFolder => "new-folder",
             KeyAction::NewTextFile => "new-text-file",
+            KeyAction::Undo => "undo",
+            KeyAction::Redo => "redo",
         }
     }
 }
 
 /// Keysyms, not keycodes: Ctrl+A follows the layout (on AZERTY the `a` key is evdev `KEY_Q`).
-pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
+pub fn key_action(keysym: Keysym, ctrl: bool, shift: bool) -> Option<KeyAction> {
     match keysym {
         Keysym::Up => Some(KeyAction::Up),
         Keysym::Down => Some(KeyAction::Down),
@@ -76,6 +80,9 @@ pub fn key_action(keysym: Keysym, ctrl: bool) -> Option<KeyAction> {
         Keysym::c | Keysym::C if ctrl => Some(KeyAction::Copy),
         Keysym::x | Keysym::X if ctrl => Some(KeyAction::Cut),
         Keysym::v | Keysym::V if ctrl => Some(KeyAction::Paste),
+        // The Shift modifier, not the keysym case: Caps Lock also gives `Z`.
+        Keysym::z | Keysym::Z if ctrl && shift => Some(KeyAction::Redo),
+        Keysym::z | Keysym::Z if ctrl => Some(KeyAction::Undo),
         Keysym::Delete if !ctrl => Some(KeyAction::Trash),
         Keysym::F2 => Some(KeyAction::Rename),
         _ => None,
@@ -114,6 +121,8 @@ impl State {
             KeyAction::NewFolder | KeyAction::NewTextFile => {
                 return self.new_entry(action, None, qh);
             }
+            KeyAction::Undo => return self.undo(qh),
+            KeyAction::Redo => return self.redo(qh),
         };
         let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
         if let Some(t) = arrow_target(&selected, self.cursor_index(), &positions, dir) {
@@ -147,6 +156,7 @@ impl KeyboardHandler for State {
     ) {
         println!("keyboard leave");
         self.ctrl = false;
+        self.shift = false;
     }
 
     fn press_key(
@@ -169,7 +179,7 @@ impl KeyboardHandler for State {
             }
             return;
         }
-        let Some(action) = key_action(event.keysym, self.ctrl) else {
+        let Some(action) = key_action(event.keysym, self.ctrl, self.shift) else {
             return;
         };
         println!("key action={}", action.name());
@@ -212,6 +222,7 @@ impl KeyboardHandler for State {
         _: u32,
     ) {
         self.ctrl = modifiers.ctrl;
+        self.shift = modifiers.shift;
     }
 }
 
@@ -221,24 +232,50 @@ mod tests {
 
     #[test]
     fn key_actions_map() {
-        assert_eq!(key_action(Keysym::Up, false), Some(KeyAction::Up));
-        assert_eq!(key_action(Keysym::KP_Enter, false), Some(KeyAction::Open));
-        assert_eq!(key_action(Keysym::Escape, true), Some(KeyAction::Clear));
-        assert_eq!(key_action(Keysym::a, true), Some(KeyAction::SelectAll));
-        assert_eq!(key_action(Keysym::A, true), Some(KeyAction::SelectAll));
-        assert_eq!(key_action(Keysym::a, false), None);
-        assert_eq!(key_action(Keysym::F2, false), Some(KeyAction::Rename));
-        assert_eq!(key_action(Keysym::c, true), Some(KeyAction::Copy));
-        assert_eq!(key_action(Keysym::C, true), Some(KeyAction::Copy));
-        assert_eq!(key_action(Keysym::x, true), Some(KeyAction::Cut));
-        assert_eq!(key_action(Keysym::X, true), Some(KeyAction::Cut));
-        assert_eq!(key_action(Keysym::c, false), None);
-        assert_eq!(key_action(Keysym::x, false), None);
-        assert_eq!(key_action(Keysym::v, true), Some(KeyAction::Paste));
-        assert_eq!(key_action(Keysym::V, true), Some(KeyAction::Paste));
-        assert_eq!(key_action(Keysym::v, false), None);
-        assert_eq!(key_action(Keysym::Delete, false), Some(KeyAction::Trash));
-        assert_eq!(key_action(Keysym::Delete, true), None);
+        assert_eq!(key_action(Keysym::Up, false, false), Some(KeyAction::Up));
+        assert_eq!(
+            key_action(Keysym::KP_Enter, false, false),
+            Some(KeyAction::Open)
+        );
+        assert_eq!(
+            key_action(Keysym::Escape, true, false),
+            Some(KeyAction::Clear)
+        );
+        assert_eq!(
+            key_action(Keysym::a, true, false),
+            Some(KeyAction::SelectAll)
+        );
+        assert_eq!(
+            key_action(Keysym::A, true, false),
+            Some(KeyAction::SelectAll)
+        );
+        assert_eq!(key_action(Keysym::a, false, false), None);
+        assert_eq!(
+            key_action(Keysym::F2, false, false),
+            Some(KeyAction::Rename)
+        );
+        assert_eq!(key_action(Keysym::c, true, false), Some(KeyAction::Copy));
+        assert_eq!(key_action(Keysym::C, true, false), Some(KeyAction::Copy));
+        assert_eq!(key_action(Keysym::x, true, false), Some(KeyAction::Cut));
+        assert_eq!(key_action(Keysym::X, true, false), Some(KeyAction::Cut));
+        assert_eq!(key_action(Keysym::c, false, false), None);
+        assert_eq!(key_action(Keysym::x, false, false), None);
+        assert_eq!(key_action(Keysym::v, true, false), Some(KeyAction::Paste));
+        assert_eq!(key_action(Keysym::V, true, false), Some(KeyAction::Paste));
+        assert_eq!(key_action(Keysym::z, true, false), Some(KeyAction::Undo));
+        // Caps Lock gives `Z` without Shift: still undo.
+        assert_eq!(key_action(Keysym::Z, true, false), Some(KeyAction::Undo));
+        assert_eq!(key_action(Keysym::Z, true, true), Some(KeyAction::Redo));
+        assert_eq!(key_action(Keysym::z, true, true), Some(KeyAction::Redo));
+        assert_eq!(key_action(Keysym::y, true, false), None);
+        assert_eq!(key_action(Keysym::z, false, false), None);
+        assert_eq!(key_action(Keysym::Z, false, true), None);
+        assert_eq!(key_action(Keysym::v, false, false), None);
+        assert_eq!(
+            key_action(Keysym::Delete, false, false),
+            Some(KeyAction::Trash)
+        );
+        assert_eq!(key_action(Keysym::Delete, true, false), None);
         assert_eq!(KeyAction::Trash.name(), "trash");
         assert_eq!(KeyAction::SelectAll.name(), "select-all");
     }

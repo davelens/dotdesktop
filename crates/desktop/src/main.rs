@@ -11,6 +11,7 @@ mod raster;
 mod rename;
 mod select;
 mod theme;
+mod undo;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -286,7 +287,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         dnd,
         xdg_shell,
         menu: None,
+        history: undo::History::default(),
         ctrl: false,
+        shift: false,
         cursor: None,
         edit: None,
         children: Vec::new(),
@@ -508,8 +511,12 @@ struct State {
     xdg_shell: Option<XdgShell>,
     /// The open context menu.
     menu: Option<menu::Menu>,
+    /// Undo and redo steps of the desktop's own actions.
+    history: undo::History,
     /// The Control modifier of the focused keyboard.
     ctrl: bool,
+    /// The Shift modifier of the focused keyboard.
+    shift: bool,
     /// The URI of the cursor icon: where arrow keys start.
     cursor: Option<String>,
     /// The open label edit (F2).

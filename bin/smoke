@@ -1752,6 +1752,77 @@ rm "$tmp/desktop/image.png"
 trash_done "menu paste image"
 echo "smoke: menu paste image ok"
 
+# Undo and redo (Ctrl+Z, Ctrl+Shift+Z): three.txt in (4, 1) (icon (416, 134)) is renamed, trashed and
+# moved, a pasted copy goes to the trash; each step is undone, redone and undone again, so the
+# desktop ends as it was.
+u_three="file://$tmp/desktop/three.txt"
+u_renamed="file://$tmp/desktop/three.txtx"
+keys u1 1 click:448:166 f2 type:x enter
+after "$mark" '^rename uri=' || fail "undo rename: no 'rename uri='"
+logged "$mark" "rename uri=$u_three to=$u_renamed"
+keys u2 1 ctrl+z
+after "$mark" '^undo move ' || fail "undo rename: no 'undo move'"
+in_order "$mark" "key action=undo" "undo op=move" "undo move uri=$u_renamed to=$u_three"
+after "$mark" '^positions saved=7$' || fail "undo rename: no 'positions saved=7'"
+expect_positions "${paste_grid[@]}"
+keys u3 1 ctrl+shift+z
+after "$mark" '^redo move ' || fail "undo rename: no 'redo move'"
+in_order "$mark" "key action=redo" "redo op=move" "redo move uri=$u_three to=$u_renamed"
+[[ -e "$tmp/desktop/three.txtx" && ! -e "$tmp/desktop/three.txt" ]] || fail "undo rename: redo files differ"
+keys u4 1 ctrl+z
+after "$mark" '^undo move ' || fail "undo rename: no second 'undo move'"
+after "$mark" '^positions saved=7$' || fail "undo rename: no second 'positions saved=7'"
+expect_positions "${paste_grid[@]}"
+[[ $(cat "$tmp/desktop/three.txt") == three ]] || fail "undo rename: three.txt differs"
+echo "smoke: undo rename ok"
+
+keys u5 1 click:448:166 delete
+after "$mark" "^trash uri=$u_three " || fail "undo trash: no 'trash uri='"
+keys u6 1 ctrl+z
+after "$mark" '^undo restore ' || fail "undo trash: no 'undo restore'"
+in_order "$mark" "undo op=restore"
+after "$mark" "^undo restore uri=file://$trash/files/three[^ ]* to=$u_three\$" ||
+  fail "undo trash: no restore of three.txt"
+after "$mark" '^positions saved=7$' || fail "undo trash: no 'positions saved=7'"
+expect_positions "${paste_grid[@]}"
+! ls "$trash/info" | grep -q '^three' || fail "undo trash: a three.txt trash info is left"
+keys u7 1 click:1200:700
+echo "smoke: undo trash ok"
+
+band_start u8 300 448 166 468 166 448 386
+own_done u8
+logged "$mark" "move uri=$u_three x=416 y=354"
+keys u9 1 ctrl+z
+after "$mark" '^undo arrange ' || fail "undo arrange: no 'undo arrange'"
+in_order "$mark" "undo op=arrange" "undo arrange uri=$u_three x=416 y=134"
+expect_positions "${paste_grid[@]}"
+keys u10 1 ctrl+shift+z
+after "$mark" '^redo arrange ' || fail "undo arrange: no 'redo arrange'"
+logged "$mark" "redo arrange uri=$u_three x=416 y=354"
+keys u11 1 ctrl+z
+after "$mark" '^undo arrange ' || fail "undo arrange: no second 'undo arrange'"
+expect_positions "${paste_grid[@]}"
+echo "smoke: undo arrange ok"
+
+printf u1 >"$tmp/src/u1.txt"
+u_copy="file://$tmp/desktop/u1.txt"
+clip_set undo text/uri-list "file://$tmp/src/u1.txt\\r\\n"
+keys u12 1 ctrl+v
+after "$mark" '^paste copy ' || fail "undo paste: no 'paste copy'"
+keys u13 1 ctrl+z
+after "$mark" '^undo trash ' || fail "undo paste: no 'undo trash'"
+in_order "$mark" "undo op=trash"
+after "$mark" "^undo trash uri=$u_copy to=file://$trash/files/u1[^ ]*\$" || fail "undo paste: no trash of u1.txt"
+[[ ! -e $tmp/desktop/u1.txt && $(cat "$tmp/src/u1.txt") == u1 ]] || fail "undo paste: files differ"
+keys u14 1 ctrl+shift+z
+after "$mark" "^redo restore uri=file://$trash/files/u1[^ ]* to=$u_copy\$" || fail "undo paste: no redo restore"
+[[ $(cat "$tmp/desktop/u1.txt") == u1 ]] || fail "undo paste: redo files differ"
+keys u15 1 ctrl+z
+after "$mark" '^undo trash ' || fail "undo paste: no second 'undo trash'"
+clip_wait undo
+expect_positions "${paste_grid[@]}"
+echo "smoke: undo paste ok"
+
 # New Folder and New Text File: made in the desktop folder at the free cell nearest the right
 # press, selected, with their rename started and the name before the extension selected (the
 # accent at 25 % over white under it, left of it the white pad). Escape keeps the folder name;

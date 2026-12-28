@@ -85,6 +85,23 @@ pub fn move_into(src: &Path, dir: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Moves `src` to the exact path `target` (another folder, another name, or both) with
+/// `renameat2` `RENAME_NOREPLACE`: a present target gives `AlreadyExists`. Across filesystems it
+/// copies, then removes the source after the full copy succeeded.
+pub fn move_to(src: &Path, target: &Path) -> io::Result<()> {
+    match renameat_with(CWD, src, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::XDEV) => {
+            copy(src, target)?;
+            match fs::symlink_metadata(src)?.is_dir() {
+                true => fs::remove_dir_all(src),
+                false => fs::remove_file(src),
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Whether a drop of `uris` into `dir` is a rename: every URI is a local file on the filesystem
 /// of `dir`. The default action of a drop is then move, else copy. Empty, a non-`file` URI or a
 /// missing path: false. A symlink counts where it is, not where it points.
@@ -118,7 +135,7 @@ mod tests {
         path::Path,
     };
 
-    use super::{copy_into, move_by_copy, move_into, same_filesystem};
+    use super::{copy_into, move_by_copy, move_into, move_to, same_filesystem};
     use crate::{test_util::TempDir, uri::file_uri};
 
     #[test]
@@ -276,6 +293,22 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&src).unwrap(), "new");
         assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn move_to_exact_path_never_over_a_name() {
+        let tmp = TempDir::new("move-to");
+        let (a, dir) = (tmp.0.join("a.txt"), tmp.0.join("dir"));
+        fs::write(&a, "one").unwrap();
+        fs::create_dir(&dir).unwrap();
+        move_to(&a, &dir.join("b.txt")).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "one");
+        assert!(!a.exists());
+        fs::write(&a, "two").unwrap();
+        let err = move_to(&a, &dir.join("b.txt")).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "two");
+        assert!(move_to(&tmp.0.join("missing"), &tmp.0.join("x")).is_err());
     }
 
     #[test]

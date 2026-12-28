@@ -11,5 +11,6 @@ The layer-shell app in `crates/desktop`.
 - [Outputs](outputs.md): output size changes, output loss, `--output`.
 - [Theme](theme.md): menu colours, selection highlight and font from the active dotshell theme.
 - [Context menu](context-menu.md): icon and desktop items, New Folder and New Text File.
+- [Undo and redo](undo.md): Ctrl+Z and Ctrl+Shift+Z for moves, copies, renames, new entries and the trash.
 
 Not documented yet: selection and rubber band (`select.rs`), keyboard (`keys.rs`), rename (`rename.rs`), clipboard and paste, trash.
