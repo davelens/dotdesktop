@@ -127,6 +127,11 @@ impl Core {
         })
     }
 
+    /// The transfer in `bytes` of an accepted `mime`; `None` when they do not decode.
+    pub fn decode(&self, mime: &str, bytes: &[u8]) -> Option<Transfer> {
+        self.registry.get(mime)?.decode(bytes)
+    }
+
     pub fn received(&self, dropped: Dropped, bytes: &[u8]) -> Option<DndEvent> {
         Some(DndEvent::Drop {
             transfer: self.registry.get(dropped.mime)?.decode(bytes)?,

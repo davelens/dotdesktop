@@ -79,6 +79,12 @@ pub struct Dnd {
     clipboard_formats: Registry,
     /// The data devices whose last `clipboard offer` line named an offer.
     offered: Vec<WlDataDevice>,
+    /// The URIs of another client's drag offer, read at its enter: (enter serial, URIs).
+    peek: Option<(u32, Vec<String>)>,
+    /// The preferred action last set on the current drag offer.
+    preferred: Option<DndAction>,
+    /// The last drag position over the desktop, for a new preference when the peek arrives.
+    hover: Option<(i32, i32)>,
     loop_handle: LoopHandle<'static, State>,
 }
 
@@ -108,6 +114,9 @@ impl Dnd {
             clipboard: None,
             clipboard_formats: Registry::clipboard(),
             offered: Vec::new(),
+            peek: None,
+            preferred: None,
+            hover: None,
             loop_handle,
         })
     }
@@ -256,13 +265,14 @@ impl DataDeviceHandler for State {
             .dnd()
             .core
             .enter(&mimes, offer.source_actions, pos, own);
+        let dnd = self.dnd();
+        (dnd.peek, dnd.preferred, dnd.hover) = (None, None, None);
         if let Some(format) = format {
             offer.accept_mime_type(offer.serial, Some(format.into()));
-            let preferred = match own {
-                true => DndAction::Move,
-                false => DndAction::Copy,
-            };
-            offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
+            // The actions follow in `drop_prefer`, from the enter event's `drop_hover`.
+            if !own {
+                self.drop_peek(&offer, format, qh);
+            }
         } else {
             offer.accept_mime_type(offer.serial, None);
             offer.set_actions(DndAction::empty(), DndAction::empty());
@@ -281,6 +291,8 @@ impl DataDeviceHandler for State {
         }
         // A leave follows each drop, also one whose read fails: the highlight never stays.
         self.drop_hover(None, qh);
+        let dnd = self.dnd();
+        (dnd.peek, dnd.preferred, dnd.hover) = (None, None, None);
     }
 
     fn motion(
@@ -357,6 +369,62 @@ impl DataDeviceHandler for State {
         if !read {
             offer.destroy();
         }
+    }
+}
+
+impl State {
+    /// Reads the URIs of another client's offer before the drop, so that `drop_prefer` knows the
+    /// sources; until they arrive the preference is copy.
+    fn drop_peek(&mut self, offer: &DragOffer, format: &'static str, qh: &QueueHandle<State>) {
+        let pipe = match offer.receive(format.into()) {
+            Ok(pipe) => pipe,
+            Err(e) => return eprintln!("dnd peek error {e}"),
+        };
+        let serial = offer.serial;
+        let qh = qh.clone();
+        self.dnd().read_all(pipe, "dnd peek", move |state, bytes| {
+            let current = (state.dnd().devices.iter()).find_map(|d| drag_offer(d.inner()));
+            if current.is_none_or(|offer| offer.serial != serial) {
+                return;
+            }
+            let Some(transfer) = bytes.and_then(|b| state.dnd().core.decode(format, &b)) else {
+                return;
+            };
+            state.dnd().peek = Some((serial, transfer.uris));
+            let hover = state.dnd().hover;
+            state.drop_hover(hover, &qh);
+        });
+    }
+
+    /// Prefers move when every source is on the filesystem of the drop's folder (a rename), else
+    /// copy: another drive, a network location, a URI that is not a local file, or sources not
+    /// known yet. Shift and Ctrl still choose for the user. `target` is the folder icon under the
+    /// pointer, or `None` for the desktop folder.
+    pub fn drop_prefer(&mut self, pos: (i32, i32), target: Option<usize>) {
+        let Some(dnd) = self.dnd.as_mut() else {
+            return;
+        };
+        dnd.hover = Some(pos);
+        let dnd = self.dnd.as_ref().expect("checked above");
+        let Some(offer) = dnd.devices.iter().find_map(|d| drag_offer(d.inner())) else {
+            return;
+        };
+        let sources: &[String] = match (&dnd.source, &dnd.peek) {
+            (Some(_), _) => self.dragged(),
+            (None, Some((serial, uris))) if *serial == offer.serial => uris,
+            _ => &[],
+        };
+        let dest = target.map_or(self.desktop.as_path(), |i| &self.icons[i].entry.path);
+        let preferred = match fileops::same_filesystem(sources, dest) {
+            true => DndAction::Move,
+            false => DndAction::Copy,
+        };
+        if dnd.preferred == Some(preferred) {
+            return;
+        }
+        offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
+        println!("drop prefer={}", actions(preferred));
+        self.dnd().preferred = Some(preferred);
     }
 }
 

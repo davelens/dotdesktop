@@ -3,6 +3,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -71,11 +72,32 @@ fn copy(src: &Path, target: &Path) -> io::Result<()> {
 /// filesystems it copies, then removes the source after the full copy succeeded.
 pub fn move_into(src: &Path, dir: &Path) -> io::Result<PathBuf> {
     let target = target(src, dir)?;
+    if fs::symlink_metadata(src)?.is_dir() && dir.canonicalize()?.starts_with(src.canonicalize()?) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "cannot move a folder into itself",
+        ));
+    }
     match renameat_with(CWD, src, CWD, &target, RenameFlags::NOREPLACE) {
         Ok(()) => Ok(target),
         Err(Errno::XDEV) => move_by_copy(src, dir),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether a drop of `uris` into `dir` is a rename: every URI is a local file on the filesystem
+/// of `dir`. The default action of a drop is then move, else copy. Empty, a non-`file` URI or a
+/// missing path: false. A symlink counts where it is, not where it points.
+pub fn same_filesystem(uris: &[String], dir: &Path) -> bool {
+    let Ok(dev) = fs::metadata(dir).map(|m| m.dev()) else {
+        return false;
+    };
+    !uris.is_empty()
+        && uris.iter().all(|uri| {
+            crate::file_path(uri)
+                .and_then(|path| fs::symlink_metadata(path).ok())
+                .is_some_and(|m| m.dev() == dev)
+        })
 }
 
 fn move_by_copy(src: &Path, dir: &Path) -> io::Result<PathBuf> {
@@ -93,10 +115,11 @@ mod tests {
         fs,
         io::ErrorKind,
         os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
     };
 
-    use super::{copy_into, move_by_copy, move_into};
-    use crate::test_util::TempDir;
+    use super::{copy_into, move_by_copy, move_into, same_filesystem};
+    use crate::{test_util::TempDir, uri::file_uri};
 
     #[test]
     fn copy_file_into() {
@@ -173,6 +196,47 @@ mod tests {
             ErrorKind::InvalidInput
         );
         assert!(!d.join("sub/d").exists());
+    }
+
+    #[test]
+    fn move_into_itself_rejected() {
+        let tmp = TempDir::new("move-itself");
+        let d = tmp.0.join("d");
+        fs::create_dir_all(d.join("sub")).unwrap();
+        let err = move_into(&d, &d).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.to_string(), "cannot move a folder into itself");
+        assert!(d.join("sub").is_dir());
+    }
+
+    #[test]
+    fn same_filesystem_in_one_folder() {
+        let tmp = TempDir::new("same-fs");
+        let (a, dir) = (tmp.0.join("a"), tmp.0.join("dir"));
+        fs::write(&a, "a").unwrap();
+        fs::create_dir(&dir).unwrap();
+        symlink("/proc", tmp.0.join("link")).unwrap();
+        let uris = [file_uri(&a), file_uri(&dir), file_uri(&tmp.0.join("link"))];
+        assert!(same_filesystem(&uris, &dir));
+    }
+
+    #[test]
+    fn same_filesystem_false_cases() {
+        let tmp = TempDir::new("same-fs-false");
+        let a = tmp.0.join("a");
+        fs::write(&a, "a").unwrap();
+        // Another filesystem: /proc is never the temporary folder's; only its metadata is read.
+        assert!(!same_filesystem(&[file_uri(&a)], Path::new("/proc")));
+        assert!(!same_filesystem(
+            &[file_uri(&a), "http://localhost/x".into()],
+            &tmp.0
+        ));
+        assert!(!same_filesystem(
+            &[file_uri(&tmp.0.join("missing"))],
+            &tmp.0
+        ));
+        assert!(!same_filesystem(&[file_uri(&a)], &tmp.0.join("missing")));
+        assert!(!same_filesystem(&[], &tmp.0));
     }
 
     #[test]

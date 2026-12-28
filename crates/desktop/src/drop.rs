@@ -32,6 +32,9 @@ impl State {
     /// Highlights the folder icon under `pos` as the drop target; `None` removes the highlight.
     pub fn drop_hover(&mut self, pos: Option<(i32, i32)>, qh: &QueueHandle<State>) {
         let target = pos.and_then(|p| self.drop_folder(p, self.dragged()));
+        if let Some(pos) = pos {
+            self.drop_prefer(pos, target);
+        }
         let mut changed = false;
         for (i, icon) in self.icons.iter_mut().enumerate() {
             let on = Some(i) == target;
