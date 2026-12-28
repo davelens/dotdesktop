@@ -163,13 +163,25 @@ fn transfer_one(prefix: &str, uri: &str, dest: &Path, moving: bool) -> Option<Pa
 }
 
 impl State {
-    /// No file operation: the icons of `uris` take the free cells from the one under `pos`.
+    /// No file operation: the icons of `uris` keep their offsets to the dragged icon, which goes
+    /// to the cell under `pos`; nothing moves when one would leave the grid.
     fn move_icons(&mut self, uris: &[String], pos: (i32, i32)) {
         let grid = self.grid();
         let icons: Vec<(positions::Cell, bool)> = (self.icons.iter())
             .map(|icon| (icon.cell, uris.contains(&icon.uri)))
             .collect();
-        let cells = positions::move_cells(&icons, grid.cell_at(pos), grid.columns, grid.rows);
+        let anchor = (self.icons.iter())
+            .find(|icon| Some(icon.uri.as_str()) == self.drag_anchor())
+            .or_else(|| self.icons.iter().find(|icon| uris.contains(&icon.uri)))
+            .map(|icon| icon.cell);
+        let Some(anchor) = anchor else {
+            return;
+        };
+        let target = grid.cell_at(pos);
+        let Some(cells) = positions::move_cells(&icons, anchor, target, grid.columns, grid.rows)
+        else {
+            return println!("move skip reason=overflow uris={}", uris.len());
+        };
         for (icon, cell) in self.icons.iter_mut().zip(cells) {
             if icon.cell != cell {
                 icon.move_to(cell, grid);

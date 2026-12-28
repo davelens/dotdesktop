@@ -24,7 +24,8 @@ Where icons sit: a grid of cells inside the output with equal left and right mar
 - File: `$XDG_STATE_HOME/dotdesktop/positions` (or `~/.local/state/…`). One line per icon: `<column> <row> <name>`, sorted by cell; `\\` and `\n` escape the name. Written atomically (temp file + rename) when the cells change, never with `--probe`; an empty icon list keeps the file.
 - `positions::place`: a new entry takes its saved cell when it is inside the grid and free; the others then take the first free cells, column-major. A saved cell outside the grid falls back to a free cell.
 - Only a full grid puts further icons in columns right of the output (shortcut comment in `place`).
-- Drops take the free cells from the cell under the drop, wrap to column 0 and only then pass the last column (`positions::cells_from`, `move_cells`).
+- Drops of new files take the free cells from the cell under the drop, wrap to column 0 and only then pass the last column (`positions::cells_from`).
+- Own moves keep the group's shape around the pressed icon; a cell outside the grid cancels the whole move (`positions::move_cells`, see [Drag and drop](drag-and-drop.md)).
 
 ## Re-layout
 

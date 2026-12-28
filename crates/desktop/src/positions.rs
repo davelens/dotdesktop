@@ -94,20 +94,50 @@ pub fn cells_from(start: Cell, grid_columns: u32, rows: u32) -> impl Iterator<It
         .chain(columns(grid_columns, u32::MAX, rows))
 }
 
-/// The new cell of each `(cell, moving)` icon, in order: kept icons keep their cell, moving icons
-/// take the cells from `start` that no kept icon holds. A moving icon's own cell is free.
-pub fn move_cells(icons: &[(Cell, bool)], start: Cell, grid_columns: u32, rows: u32) -> Vec<Cell> {
-    let taken: HashSet<Cell> = icons.iter().filter(|i| !i.1).map(|i| i.0).collect();
-    let mut free = cells_from(start, grid_columns, rows).filter(|c| !taken.contains(c));
-    icons
-        .iter()
+/// The new cell of each `(cell, moving)` icon, in order, for a move that puts the `anchor` cell
+/// (the dragged icon's) at `target`: moving icons keep their offsets to it, so a dragged row stays
+/// a row. A moving icon whose new cell a kept icon holds takes the first free cell from there
+/// (`cells_from`). `None` when a moving icon would leave the grid: then nothing moves.
+pub fn move_cells(
+    icons: &[(Cell, bool)],
+    anchor: Cell,
+    target: Cell,
+    grid_columns: u32,
+    rows: u32,
+) -> Option<Vec<Cell>> {
+    let shift = |(c, r): Cell| {
+        let c = (i64::from(c) + i64::from(target.0) - i64::from(anchor.0))
+            .try_into()
+            .ok()?;
+        let r = (i64::from(r) + i64::from(target.1) - i64::from(anchor.1))
+            .try_into()
+            .ok()?;
+        (c < grid_columns && r < rows).then_some((c, r))
+    };
+    let wanted: Vec<Option<Cell>> = (icons.iter())
         .map(|&(cell, moving)| match moving {
-            true => free
-                .next()
-                .expect("cells continue right of the last column"),
-            false => cell,
+            true => shift(cell).map(Some),
+            false => Some(None),
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    let kept: HashSet<Cell> = icons.iter().filter(|i| !i.1).map(|i| i.0).collect();
+    let mut taken: HashSet<Cell> = kept.clone();
+    taken.extend(wanted.iter().flatten().filter(|cell| !kept.contains(cell)));
+    let cells = icons
+        .iter()
+        .zip(&wanted)
+        .map(|(&(cell, _), wanted)| match wanted {
+            None => cell,
+            Some(want) if !kept.contains(want) => *want,
+            Some(want) => {
+                let free = cells_from(*want, grid_columns, rows)
+                    .find(|c| !taken.contains(c))
+                    .expect("cells continue right of the last column");
+                taken.insert(free);
+                free
+            }
+        });
+    Some(cells.collect())
 }
 
 /// An empty map when the file does not exist yet.
@@ -191,23 +221,58 @@ mod tests {
     }
 
     #[test]
-    fn move_cells_from_drop() {
-        let icons = [
-            ((0, 0), false),
-            ((0, 1), true),
-            ((0, 2), true),
-            ((1, 0), false),
+    fn move_cells_keep_their_offsets() {
+        // A row of three, dragged by its middle icon two rows down.
+        let row = [
+            ((0, 0), true),
+            ((1, 0), true),
+            ((2, 0), true),
+            ((5, 5), false),
         ];
         assert_eq!(
-            move_cells(&icons, (0, 2), 8, 3),
-            [(0, 0), (0, 2), (1, 1), (1, 0)]
+            move_cells(&row, (1, 0), (1, 2), 8, 3),
+            Some(vec![(0, 2), (1, 2), (2, 2), (5, 5)])
         );
-        assert_eq!(move_cells(&[((0, 1), true)], (0, 1), 8, 3), [(0, 1)]);
-        let icons = [((0, 0), false), ((0, 1), true)];
-        assert_eq!(move_cells(&icons, (0, 0), 8, 3), [(0, 0), (0, 1)]);
-        let icons = [((0, 0), true), ((0, 1), true)];
-        assert_eq!(move_cells(&icons, (2, 2), 8, 3), [(2, 2), (3, 0)]);
-        assert_eq!(move_cells(&icons, (1, 2), 2, 3), [(1, 2), (0, 0)]);
+        // Onto their own cells, shifted by one: a moving icon's cell is free.
+        assert_eq!(
+            move_cells(&row, (1, 0), (2, 0), 8, 3),
+            Some(vec![(1, 0), (2, 0), (3, 0), (5, 5)])
+        );
+        assert_eq!(
+            move_cells(&[((0, 1), true)], (0, 1), (0, 1), 8, 3),
+            Some(vec![(0, 1)])
+        );
+    }
+
+    #[test]
+    fn move_cells_overflow_moves_nothing() {
+        let row = [((0, 0), true), ((1, 0), true), ((2, 0), true)];
+        assert_eq!(move_cells(&row, (1, 0), (7, 0), 8, 3), None);
+        assert_eq!(move_cells(&row, (1, 0), (0, 0), 8, 3), None);
+        let column = [((0, 0), true), ((0, 1), true)];
+        assert_eq!(move_cells(&column, (0, 0), (4, 2), 8, 3), None);
+        assert_eq!(move_cells(&column, (0, 1), (4, 0), 8, 3), None);
+    }
+
+    #[test]
+    fn move_cells_on_a_kept_icon_take_the_next_free_cell() {
+        // (1, 2) is held: that icon takes the first free cell from there, column-major.
+        let icons = [
+            ((0, 0), true),
+            ((1, 0), true),
+            ((1, 2), false),
+            ((2, 0), false),
+        ];
+        assert_eq!(
+            move_cells(&icons, (0, 0), (0, 2), 8, 3),
+            Some(vec![(0, 2), (2, 1), (1, 2), (2, 0)])
+        );
+        // A target that another moving icon takes is not free either.
+        let icons = [((0, 0), true), ((0, 1), true), ((0, 2), false)];
+        assert_eq!(
+            move_cells(&icons, (0, 0), (0, 1), 8, 3),
+            Some(vec![(0, 1), (1, 0), (0, 2)])
+        );
     }
 
     #[test]

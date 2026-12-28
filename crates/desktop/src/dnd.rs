@@ -68,6 +68,8 @@ pub struct Dnd {
     /// The outgoing drag, its data and its drag icon surface; dropping the `DragSource` destroys
     /// the `wl_data_source`.
     source: Option<(DragSource, Transfer, Option<DragIcon>)>,
+    /// The pressed icon of the last outgoing drag: an own drop puts it under the pointer.
+    anchor: Option<String>,
     /// The left press that a motion past the threshold turns into a drag.
     press: Option<Press>,
     /// The left press on the empty desktop: a motion past the threshold starts the rubber band.
@@ -108,6 +110,7 @@ impl Dnd {
             keyboards: Vec::new(),
             core: Core::new(Registry::default()),
             source: None,
+            anchor: None,
             press: None,
             band: None,
             last_press: None,
@@ -154,6 +157,11 @@ impl State {
             .as_ref()
             .and_then(|dnd| dnd.source.as_ref())
             .map_or(&[], |(_, transfer, _)| &transfer.uris)
+    }
+
+    /// The pressed icon of the last outgoing drag.
+    pub fn drag_anchor(&self) -> Option<&str> {
+        self.dnd.as_ref().and_then(|dnd| dnd.anchor.as_deref())
     }
 
     /// The desktop handler: one line per event; `drop.rs` copies or moves the URIs of a `Drop`.
@@ -896,6 +904,7 @@ impl Dnd {
         }
         let transfer = Transfer { uris, intent: None };
         self.source = Some((source, transfer, surface));
+        self.anchor = Some(press.uri);
     }
 
     /// Sets the selection of `seat`; `serial` is a key press or button release serial (wlroots

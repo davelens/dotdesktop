@@ -9,7 +9,7 @@ Files move between the desktop and file managers through `wl_data_device` with `
 ## Drops onto the desktop
 
 - Accepted format: `text/uri-list` (`fileops::Registry::default`).
-- Target: the folder icon whose cell is under the pointer (highlighted during the drag, `drop target uri=…`), else the desktop folder. A drop of the desktop's own icons on the empty desktop moves only the icons (`drop own`, `move_icons`), no file operation.
+- Target: the folder icon whose cell is under the pointer (highlighted during the drag, `drop target uri=…`), else the desktop folder. A drop of the desktop's own icons on the empty desktop moves only the icons (`drop own`, `move_icons`), no file operation: the pressed icon (`State::drag_anchor`) goes to the cell under the pointer and the others keep their offsets to it, so a dragged row or column keeps its shape (`positions::move_cells`). When one would leave the grid, nothing moves (`move skip reason=overflow uris=<n>`). One whose cell is held by another icon takes the first free cell from there.
 - The file operation runs before `wl_data_offer.finish`: `fileops::copy_into`, or `move_into` when the negotiated action contains move; never over an existing name. Log: `drop copy|move uri=<src> to=<target>`. New icons take the free cells from the cell under the drop.
 
 ## Move or copy (preferred action)

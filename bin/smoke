@@ -1202,6 +1202,43 @@ expect_positions "0 0 $first" "0 1 Folder" "0 3 $fourth" "0 4 $long_name" "0 5 o
 pixels 680 470 000000 64 276 000000
 echo "smoke: move into folder ok"
 
+# Group move: the column $fourth (0, 3), $long_name (0, 4), one.txt (0, 5), selected, dragged by
+# $fourth to (2, 0) stays a column; dragged by $fourth (now (2, 0)) to (2, 4) one.txt would leave
+# the grid (6 rows): nothing moves; dragged back to (0, 3) it is the column it was.
+keys group1 6 ctrl+click:64:386 ctrl+click:64:496 ctrl+click:64:606
+logged "$mark" "selected=3"
+fourth_uri=file://$tmp/desktop/$fourth
+group_one_uri=file://$tmp/desktop/one.txt
+band_start group2 300 64 386 84 386 256 56
+own_done group2
+logged "$mark" \
+  "dnd source start uris=3 icon=32,32" \
+  "drop own uris=3" \
+  "move uri=$fourth_uri x=224 y=24" \
+  "move uri=$long_uri x=224 y=134" \
+  "move uri=$group_one_uri x=224 y=244" \
+  "positions saved=7"
+expect_positions "0 0 $first" "0 1 Folder" "2 0 $fourth" "2 1 $long_name" "2 2 one.txt" \
+  "4 1 three.txt" "6 4 dir"
+echo "smoke: move group ok"
+
+band_start group3 300 256 56 276 56 256 496
+own_done group3
+logged "$mark" "drop own uris=3" "move skip reason=overflow uris=3"
+quiet_after "$mark" '^(move uri=|positions saved)'
+expect_positions "0 0 $first" "0 1 Folder" "2 0 $fourth" "2 1 $long_name" "2 2 one.txt" \
+  "4 1 three.txt" "6 4 dir"
+echo "smoke: move group overflow ok"
+
+band_start group4 300 256 56 276 56 64 386
+own_done group4
+logged "$mark" "drop own uris=3" "move uri=$group_one_uri x=32 y=574" "positions saved=7"
+expect_positions "0 0 $first" "0 1 Folder" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" \
+  "4 1 three.txt" "6 4 dir"
+keys group5 4 click:1200:700
+logged "$mark" "selected=0"
+echo "smoke: move group back ok"
+
 # Clipboard: one.txt in (0, 5), three.txt in (4, 1), (1200, 700) is empty desktop. The clip
 # client reads and sets the selection of this Sway only, through wlr data-control.
 clip=target/debug/examples/clip_client
