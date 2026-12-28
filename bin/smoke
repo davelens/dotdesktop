@@ -1524,7 +1524,8 @@ menu_lines "$mark"
 echo "smoke: menu desktop escape ok"
 
 # Theme: a dotshell theme change (general.json replaced, as the shell's atomic write does) colours
-# the highlight and the menu, and draws the icons again for its font; removed after.
+# the highlight, the menu and the folder icons (the red fixture folder 'dir' at 640 496 turns
+# into the accent), and draws the icons again for its font; removed after.
 dotshell=$tmp/home/.local/share/dotshell
 wait_reload() {
   after "$mark" '^theme reload$' || fail "$1: no 'theme reload'"
@@ -1537,6 +1538,7 @@ printf '{"theme": "smoke"}\n' >"$dotshell/general.json.tmp"
 mv "$dotshell/general.json.tmp" "$dotshell/general.json"
 wait_reload "theme set"
 logged "$mark" "theme name=smoke path=$dotshell/themes/smoke.json"
+pixels 640 496 89b4fa
 keys theme1 2 click:64:606
 logged "$mark" "select uri=$one_uri"
 pixels 104 580 445a7d
@@ -1551,6 +1553,7 @@ menu_lines "$mark"
 mark=$(wc -l <"$tmp/run.log")
 rm "$dotshell/general.json" "$dotshell/themes/smoke.json"
 wait_reload "theme unset"
+pixels 640 496 c01c28
 echo "smoke: menu theme ok"
 
 keys 21 3 click:64:606 rclick:700:300

@@ -37,6 +37,12 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// The colour folder icons take (`raster::tint`): the theme's accent; `None` with the
+    /// built-in accent, so the icon theme's own folders stay.
+    pub fn folder_tint(&self) -> Option<u32> {
+        (self.accent != Theme::default().accent).then_some(self.accent)
+    }
+
     /// The selection highlight: the accent at alpha 0x80, premultiplied ARGB.
     pub fn highlight(&self) -> u32 {
         let [_, r, g, b] = self.accent.to_be_bytes();
@@ -216,6 +222,15 @@ mod tests {
         assert_eq!(Theme::default().highlight(), 0x801A_4272);
         let mocha = parse(MOCHA.as_bytes()).unwrap();
         assert_eq!(mocha.highlight(), 0x8044_5A7D);
+    }
+
+    #[test]
+    fn folder_tint_only_with_a_theme_accent() {
+        assert_eq!(Theme::default().folder_tint(), None);
+        assert_eq!(
+            parse(MOCHA.as_bytes()).unwrap().folder_tint(),
+            Some(0xFF89_B4FA)
+        );
     }
 
     #[test]

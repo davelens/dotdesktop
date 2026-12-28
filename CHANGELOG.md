@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Folder icons take the dotshell theme's accent colour: their main colour becomes the accent, their shading and emblems a variation of it. A theme change recolours them at once. Without dotshell the icon theme's own folders stay.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

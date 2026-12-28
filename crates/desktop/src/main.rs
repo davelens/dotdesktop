@@ -652,13 +652,17 @@ impl State {
             let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
                 let px = label::scaled(icon::SIZE, self.scale);
                 let path = self.theme.lookup(&self.mime_db.icon_names(mime), px);
-                let buffer = path
-                    .as_deref()
-                    .and_then(|p| raster::load(p, px))
-                    .map(|pixels| {
-                        let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-                        shm_buffer(&self.shm, px, px, fill, qh).expect("create icon wl_shm buffer")
-                    });
+                let tint = (entry.kind == fileops::Kind::Folder)
+                    .then(|| self.colors.folder_tint())
+                    .flatten();
+                let buffer =
+                    path.as_deref()
+                        .and_then(|p| raster::load(p, px, tint))
+                        .map(|pixels| {
+                            let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
+                            shm_buffer(&self.shm, px, px, fill, qh)
+                                .expect("create icon wl_shm buffer")
+                        });
                 (path, buffer)
             });
             let buffer = buffer.as_ref().unwrap_or(match entry.kind {
@@ -737,7 +741,7 @@ impl State {
     }
 
     /// Reads the dotshell theme again: a new highlight colour goes on all highlights, a new font
-    /// family draws the icons again (as a scale change does).
+    /// family or folder colour draws the icons again (as a scale change does).
     fn theme_reload(&mut self, qh: &QueueHandle<Self>) {
         let colors = theme::load(|key| std::env::var(key).ok());
         if colors == self.colors {
@@ -765,6 +769,7 @@ impl State {
             }
         }
         let font_changed = colors.font_family != self.colors.font_family;
+        let tint_changed = colors.folder_tint() != self.colors.folder_tint();
         self.colors = colors;
         if font_changed {
             self.font = label::find_font(self.colors.font_family.as_deref());
@@ -772,12 +777,15 @@ impl State {
                 Some(path) => println!("font path={}", path.display()),
                 None => println!("font none"),
             }
-            if self.configured {
-                self.layer_teardown();
-                let entries = std::mem::take(&mut self.entries);
-                self.sync(entries, qh);
-                self.layer.commit();
+        }
+        if (font_changed || tint_changed) && self.configured {
+            self.layer_teardown();
+            if tint_changed {
+                self.free_rasters();
             }
+            let entries = std::mem::take(&mut self.entries);
+            self.sync(entries, qh);
+            self.layer.commit();
         }
     }
 
