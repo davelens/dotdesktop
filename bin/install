@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds and installs the committed HEAD as the Arch package `dotdesktop`, without GitHub.
+# Builds the working tree (tracked files with their changes and new files that git does not
+# ignore) as the Arch package `dotdesktop` and installs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -8,16 +9,25 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 pkg=packaging/arch/dotdesktop
 pkgver=$(sed -n 's/^pkgver=//p' "$pkg/PKGBUILD")
 [[ $pkgver == "$version" ]] || { echo "install: pkgver=$pkgver in $pkg/PKGBUILD, Cargo.toml has $version" >&2; exit 1; }
-[[ -z $(git status --porcelain --untracked-files=no) ]] || echo "install: uncommitted changes are not included (HEAD only)" >&2
+echo "install: building $(git describe --always --dirty) as dotdesktop $version"
 
-# makepkg takes a local file with the source's name instead of the download.
-git archive --prefix="dotdesktop-$version/" -o "$pkg/dotdesktop-$version.tar.gz" HEAD
-# The local tarball differs from the GitHub one, so its checksum cannot match.
+# makepkg takes a local file with the source's name instead of the download. The real file
+# times stay, so cargo's incremental build in the kept src/ sees every changed file.
+git ls-files -z --cached --others --exclude-standard |
+  while IFS= read -r -d '' file; do
+    [[ -e $file || -L $file ]] && printf '%s\0' "$file" # skip deleted tracked files
+  done |
+  tar --null --files-from=- --transform="s,^,dotdesktop-$version/," -czf "$pkg/dotdesktop-$version.tar.gz"
+
 # makepkg -i would also install the -debug split package (OPTIONS=(debug) in makepkg.conf).
 cd "$pkg"
+# The local tarball differs from the GitHub one, so its checksum cannot match.
 makepkg -sf --skipchecksums
 sudo pacman -U "$(makepkg --packagelist | grep -v -- '-debug-')"
 
 if command -v systemctl >/dev/null; then
   systemctl --user try-restart dotdesktop.service
+  if ! systemctl --user -q is-active dotdesktop.service && pgrep -x dotdesktop >/dev/null; then
+    echo "install: a dotdesktop outside the service still runs the old binary; restart it" >&2
+  fi
 fi
