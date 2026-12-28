@@ -70,6 +70,15 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         })
         .transpose()?
         .or_else(|| fileops::desktop_dir(|key| std::env::var(key).ok()));
+    let output_name = args
+        .iter()
+        .position(|arg| arg == "--output")
+        .map(|i| {
+            args.get(i + 1)
+                .cloned()
+                .ok_or("--output needs an output name")
+        })
+        .transpose()?;
     let Some(desktop) = desktop else {
         eprintln!("error: HOME is not set");
         return Ok(ExitCode::from(2));
@@ -172,7 +181,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let file_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFF35_84E4, &qh)?;
     let folder_buffer = solid_shm_buffer(&shm, icon::SIZE, icon::SIZE, 0xFFE5_A50A, &qh)?;
 
-    let layer = layer_surface(&layer_shell, &compositor_state, keyboard, &qh);
+    // Bound before the layer surface: every `new_output` then comes before its first configure.
+    let output_state = OutputState::new(&globals, &qh);
+    let layer = layer_surface(&layer_shell, &compositor_state, keyboard, None, &qh);
     let viewporter = match strategy {
         BackgroundStrategy::FullShm => None,
         _ => Some(globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ())?),
@@ -221,7 +232,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
 
     let mut state = State {
         registry_state: RegistryState::new(&globals),
-        output_state: OutputState::new(&globals, &qh),
+        output_state,
         shm,
         layer_shell,
         keyboard,
@@ -256,6 +267,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         children: Vec::new(),
         configured: false,
         lost: false,
+        output_name,
+        on_output: false,
         probe,
         exit: false,
     };
@@ -303,16 +316,18 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// A full-output layer surface on the compositor's choice of output, not yet committed.
+/// A full-output layer surface on `output`, or on the compositor's choice of output with
+/// `None`, not yet committed.
 fn layer_surface(
     layer_shell: &LayerShell,
     compositor: &CompositorState,
     keyboard: bool,
+    output: Option<&wl_output::WlOutput>,
     qh: &QueueHandle<State>,
 ) -> LayerSurface {
     let surface = compositor.create_surface(qh);
     let layer =
-        layer_shell.create_layer_surface(qh, surface, Layer::Bottom, Some("dotdesktop"), None);
+        layer_shell.create_layer_surface(qh, surface, Layer::Bottom, Some("dotdesktop"), output);
     layer.set_anchor(Anchor::all());
     layer.set_exclusive_zone(0);
     layer.set_keyboard_interactivity(match keyboard {
@@ -422,22 +437,56 @@ struct State {
     configured: bool,
     /// The layer surface was closed; set until the first configure of a new one.
     lost: bool,
+    /// The `--output` name: the output that the layer surface goes to when it exists.
+    output_name: Option<String>,
+    /// The layer surface was made on the `--output` output.
+    on_output: bool,
     probe: bool,
     exit: bool,
 }
 
 impl State {
-    /// Replaces the layer surface with a new one on the compositor's choice of output.
-    fn new_layer(&mut self, qh: &QueueHandle<Self>) {
+    /// Replaces the layer surface with a new one on `output`, or on the compositor's choice of
+    /// output with `None`.
+    fn new_layer(&mut self, output: Option<&wl_output::WlOutput>, qh: &QueueHandle<Self>) {
         if let Some(viewport) = self.viewport.take() {
             viewport.destroy();
         }
         // Dropping the old `LayerSurface` destroys its role object, then its `wl_surface`.
-        self.layer = layer_surface(&self.layer_shell, &self.compositor_state, self.keyboard, qh);
+        self.layer = layer_surface(
+            &self.layer_shell,
+            &self.compositor_state,
+            self.keyboard,
+            output,
+            qh,
+        );
+        self.on_output = output.is_some();
         self.viewport = (self.viewporter.as_ref())
             .map(|viewporter| viewporter.get_viewport(self.layer.wl_surface(), qh, ()));
         self.layer.commit();
         println!("layer new");
+    }
+
+    /// Everything on the layer surface goes, without a commit on it; the icons are made again at
+    /// the first configure of a new surface.
+    fn layer_teardown(&mut self) {
+        self.menu_close("layer");
+        let edit = self.edit.take();
+        if let Some(edit) = &edit {
+            println!("rename cancel uri={}", edit.uri);
+        }
+        self.pointer_reset();
+        let icons = std::mem::take(&mut self.icons);
+        // Before a configure `entries` is the list and there are no icons.
+        if self.configured {
+            self.entries = icons.iter().map(|icon| icon.entry.clone()).collect();
+        }
+        for icon in icons {
+            icon.destroy();
+        }
+        if let Some(edit) = edit {
+            edit.destroy();
+        }
     }
 
     /// A new list of the desktop folder; before the first configure it only replaces `entries`.
@@ -609,29 +658,12 @@ impl State {
 }
 
 impl LayerShellHandler for State {
-    /// The output is gone: everything on the old surface goes without a commit on it, and the
-    /// icons are made again at the first configure of a new surface.
+    /// The output is gone: the surface is torn down and made again on the compositor's choice.
     fn closed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface) {
         println!("layer closed");
-        self.menu_close("layer");
-        let edit = self.edit.take();
-        if let Some(edit) = &edit {
-            println!("rename cancel uri={}", edit.uri);
-        }
-        self.pointer_reset();
-        let icons = std::mem::take(&mut self.icons);
-        // Before a configure `entries` is the list and there are no icons.
-        if self.configured {
-            self.entries = icons.iter().map(|icon| icon.entry.clone()).collect();
-        }
-        for icon in icons {
-            icon.destroy();
-        }
-        if let Some(edit) = edit {
-            edit.destroy();
-        }
+        self.layer_teardown();
         match self.configured {
-            true => self.new_layer(qh),
+            true => self.new_layer(None, qh),
             // Closed before its first configure: no output is left, so wait for `new_output`.
             false => println!("layer wait"),
         }
@@ -662,6 +694,9 @@ impl LayerShellHandler for State {
         surface.attach(self.buffer.as_ref(), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         if !self.configured {
+            if let Some(name) = self.output_name.as_ref().filter(|_| !self.on_output) {
+                eprintln!("warning: output {name} not found; on the compositor's choice of output");
+            }
             self.lost = false;
             (self.width, self.height) = (w, h);
             let entries = std::mem::take(&mut self.entries);
@@ -726,9 +761,18 @@ impl OutputHandler for State {
         &mut self.output_state
     }
 
-    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: wl_output::WlOutput) {
-        if self.lost && !self.configured {
-            self.new_layer(qh);
+    /// The `--output` output (at start or back after a loss) gets the desktop; after a loss with
+    /// no output left, any new output does.
+    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let name = self.output_state.info(&output).and_then(|info| info.name);
+        // A new global is never the output of the current surface, so a name match is a move.
+        if let Some(name) = name.filter(|name| self.output_name.as_ref() == Some(name)) {
+            println!("layer move output={name}");
+            self.layer_teardown();
+            self.new_layer(Some(&output), qh);
+            self.configured = false;
+        } else if self.lost && !self.configured {
+            self.new_layer(None, qh);
         }
     }
 

@@ -274,7 +274,7 @@ The transfer formats are in `fileops` because the future file manager needs the 
 2. **Interaction.** Selection, rubber band, keyboard navigation, rename (layer-shell keyboard interactivity `on_demand`), saved positions.
 3. **Drag and drop.** dnd core, `DndEvent` hooks, URI list format, desktop handlers. Both directions with Nautilus, move on the desktop, copy and move actions.
 4. **File operations.** Clipboard copy, cut and paste with the GNOME clipboard format. Trash. Context menu as an `xdg_popup` with the layer surface as parent.
-5. **Multi-output.** Icons on one output; the other outputs show only the wallpaper (open question 2). A layer configure with a new output size re-lays out the grid (M5a): icons below the last row take the first free cells. A closed layer surface (its output goes) is made again on the compositor's choice of output with the icons in their saved cells; with no output left the desktop waits for the next `wl_output` (M5b).
+5. **Multi-output.** Icons on one output; the other outputs show only the wallpaper (open question 2). A layer configure with a new output size re-lays out the grid (M5a): icons below the last row take the first free cells. A closed layer surface (its output goes) is made again on the compositor's choice of output with the icons in their saved cells; with no output left the desktop waits for the next `wl_output` (M5b). `--output <name>` puts the desktop on the `wl_output` with that name; when that output goes, the desktop goes to the compositor's choice, and it moves back when that output comes back (M5c).
 
 ## Risks
 

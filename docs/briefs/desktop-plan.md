@@ -1,6 +1,6 @@
 # dotdesktop plan
 
-Next: M5c — output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back
+Next: M5d — compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri
 
 ## Ask
 
@@ -211,6 +211,13 @@ Follow-ups (from the [M5b Outcome](desktop-m5b-goal.md#outcome)):
 - "No output left" is read from a surface closed before its first configure. A compositor that keeps such a surface without a configure is covered by `new_output` (`lost && !configured`), but this path is not tested: Sway 1.12 closes it at once.
 - A `new_output` while a new surface waits for its first configure (`lost`, not `configured`) makes one more new surface. Harmless (the old one is destroyed), not tested.
 
+Follow-ups (from the [M5c Outcome](desktop-m5c-goal.md#outcome)):
+
+- A `closed` for another reason than an output loss while the `--output` output stays: the desktop goes to the compositor's choice and does not move back (only a new `wl_output` global with the name starts a move).
+- A name change through `update_output` is ignored: only the name at `new_output` is compared.
+- The move back is by name only; a compositor that gives a returning output a new name (or that lacks `wl_output` version 4 and `zxdg_output_v1` version 2 names) does not move the desktop back.
+- At start with `--output`, the first surface (compositor's choice) gets a configure that SCTK ignores after the move; one surface with no buffer is made and destroyed at once.
+
 ## Slices
 
 | ID | Slice | Depends on | Brief | Status |
@@ -240,7 +247,7 @@ Follow-ups (from the [M5b Outcome](desktop-m5b-goal.md#outcome)):
 | M4d | Context menu: `xdg_popup` from the layer surface on a right press; icon items Open, Cut, Copy, Rename, Move to Trash; desktop item Paste | M4c | [brief](desktop-m4d-goal.md) | done |
 | M5a | Output size: a configure with a new size re-lays out the grid; icons outside it take the first free cells; the selection stays | M4d | [brief](desktop-m5a-goal.md) | done |
 | M5b | Output loss: when the layer surface is closed (its output goes), make a new one on the compositor's choice of output and build the icons on it; no exit | M5a | [brief](desktop-m5b-goal.md) | done |
-| M5c | Output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back | M5b | — | open |
+| M5c | Output choice: `--output <name>` puts the desktop on that `wl_output`; it moves back when the output comes back | M5b | [brief](desktop-m5c-goal.md) | done |
 | M5d | Compositor matrix and M5 gate: nested niri detection fix, clean exit on connection loss, RSS, the user's Nautilus hand check on Sway and nested niri | M5c | — | open |
 
 ## Done when

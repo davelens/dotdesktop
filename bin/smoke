@@ -1739,4 +1739,61 @@ wait "$desk_pid" || status=$?
 desk_pid=
 [[ $status -eq 0 ]] || fail "outputs: exit $status after SIGTERM"
 
+# Output choice: a fourth desktop with --output goes to that output, to the compositor's choice
+# when it goes, and back to it when it comes back.
+mv "$tmp/run.log" "$tmp/run3.log"
+swaymsg -s "$SWAYSOCK" create_output >/dev/null
+for _ in $(seq 100); do
+  [[ $(swaymsg -s "$SWAYSOCK" -t get_outputs) == *HEADLESS-4* ]] && break
+  sleep 0.1
+done
+[[ $(swaymsg -s "$SWAYSOCK" -t get_outputs) == *HEADLESS-4* ]] || fail "output choice: no HEADLESS-4"
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --desktop "$tmp/out" --output HEADLESS-4 >"$tmp/run.log" 2>&1 &
+desk_pid=$!
+wait_for "$tmp/run.log" '^configured 1920x1080$' || fail "output choice: no 'configured 1920x1080'"
+mark=0
+in_order 0 "layer move output=HEADLESS-4" "layer new" "icons=8 rasters=1 labels=$out_labels" \
+  "configured 1920x1080"
+n=$(grep -c '^icons=' "$tmp/run.log" || true)
+[[ $n -eq 1 ]] || fail "output choice: $n 'icons=' lines"
+n=$(grep -c '^configured ' "$tmp/run.log" || true)
+[[ $n -eq 1 ]] || fail "output choice: $n 'configured' lines"
+out_icons "output choice"
+quiet_after 0 '^(positions saved=|remove |layer closed|warning: output)'
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "output choice: positions file changed"
+pixels 2176 56 26a269 2080 276 26a269 256 56 000000 160 276 000000
+sed 's/^/smoke: run: /' "$tmp/run.log"
+echo "smoke: output choice ok"
+
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" output HEADLESS-4 disable >/dev/null
+after "$mark" '^configured 1920x1080$' || fail "output choice loss: no 'configured 1920x1080'"
+in_order "$mark" "layer closed" "layer new" \
+  "warning: output HEADLESS-4 not found; on the compositor's choice of output" \
+  "icons=8 rasters=1 labels=$out_labels" "configured 1920x1080"
+out_icons "output choice loss"
+quiet_after "$mark" '^(positions saved=|remove |layer move|layer wait)'
+kill -0 "$desk_pid" || fail "output choice loss: the desktop exited"
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "output choice loss: positions file changed"
+pixels 256 56 26a269 160 276 26a269
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: output choice loss ok"
+
+mark=$(wc -l <"$tmp/run.log")
+swaymsg -s "$SWAYSOCK" output HEADLESS-4 enable >/dev/null
+after "$mark" '^configured 1920x1080$' || fail "output choice back: no 'configured 1920x1080'"
+in_order "$mark" "layer move output=HEADLESS-4" "layer new" "icons=8 rasters=1 labels=$out_labels" \
+  "configured 1920x1080"
+out_icons "output choice back"
+quiet_after "$mark" '^(positions saved=|remove |layer closed|warning: output)'
+[[ $(cat "$pos_file") == "$shrunk" ]] || fail "output choice back: positions file changed"
+pixels 2176 56 26a269 2080 276 26a269 256 56 000000 160 276 000000
+tail -n +$((mark + 1)) "$tmp/run.log" | sed 's/^/smoke: run: /'
+echo "smoke: output choice back ok"
+kill -TERM "$desk_pid"
+status=0
+wait "$desk_pid" || status=$?
+desk_pid=
+[[ $status -eq 0 ]] || fail "output choice: exit $status after SIGTERM"
+
 echo "smoke: ok"
