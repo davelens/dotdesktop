@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Builds and installs the committed HEAD as the Arch package `dotdesktop`, without GitHub.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+command -v makepkg >/dev/null || { echo "install: makepkg not found (Arch only; see packaging/README.md)" >&2; exit 1; }
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+pkg=packaging/arch/dotdesktop
+pkgver=$(sed -n 's/^pkgver=//p' "$pkg/PKGBUILD")
+[[ $pkgver == "$version" ]] || { echo "install: pkgver=$pkgver in $pkg/PKGBUILD, Cargo.toml has $version" >&2; exit 1; }
+[[ -z $(git status --porcelain --untracked-files=no) ]] || echo "install: uncommitted changes are not included (HEAD only)" >&2
+
+# makepkg takes a local file with the source's name instead of the download.
+git archive --prefix="dotdesktop-$version/" -o "$pkg/dotdesktop-$version.tar.gz" HEAD
+# The local tarball differs from the GitHub one, so its checksum cannot match.
+(cd "$pkg" && makepkg -sif --skipchecksums)
+
+if command -v systemctl >/dev/null; then
+  systemctl --user try-restart dotdesktop.service
+fi
