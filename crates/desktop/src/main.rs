@@ -64,7 +64,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         return Ok(ExitCode::SUCCESS);
     }
     let probe = args.iter().any(|arg| arg == "--probe");
-    let desktop = args
+    let path = args
         .iter()
         .position(|arg| arg == "--path")
         .map(|i| {
@@ -72,8 +72,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
                 .map(PathBuf::from)
                 .ok_or("--path needs a folder")
         })
-        .transpose()?
-        .or_else(|| fileops::desktop_dir(|key| std::env::var(key).ok()));
+        .transpose()?;
+    let default = path.is_none();
+    let desktop = path.or_else(|| fileops::desktop_dir(|key| std::env::var(key).ok()));
     let output_name = args
         .iter()
         .position(|arg| arg == "--output")
@@ -88,6 +89,13 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         return Ok(ExitCode::from(2));
     };
     let desktop = std::path::absolute(desktop)?;
+    // Only the default folder is made; a missing --path folder stays a warning.
+    if default && !desktop.exists() {
+        match fs::create_dir_all(&desktop) {
+            Ok(()) => println!("desktop created dir={}", desktop.display()),
+            Err(e) => eprintln!("warning: desktop folder {}: {e}", desktop.display()),
+        }
+    }
     // Created first: it blocks the signals so that they arrive through the event loop.
     let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM, Signal::SIGCHLD])?;
 

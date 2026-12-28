@@ -9,7 +9,7 @@ First release, planned as 0.1.0.
 ### Added
 
 - Desktop icon layer for Wayland compositors with `zwlr_layer_shell_v1` (tested on Sway 1.12 and niri 26.04).
-- Icons for the desktop folder (`XDG_DESKTOP_DIR`, or `--path <folder>`), with theme icons, file name labels and live updates through inotify.
+- Icons for the desktop folder (`XDG_DESKTOP_DIR`, by default `~/Desktop`, made at the first start when it is missing; or `--path <folder>`), with theme icons, file name labels and live updates through inotify.
 - Open files through `mimeapps.list` and folders through `org.freedesktop.FileManager1`.
 - Selection by click, rubber band and keyboard; rename with F2; saved icon positions.
 - Drag and drop with file managers in both directions, drops onto folder icons and moves on the desktop.

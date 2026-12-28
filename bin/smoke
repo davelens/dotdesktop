@@ -245,6 +245,25 @@ for line in \
 done
 [[ ! -e $tmp/home/.local/state ]] || fail "probe wrote $tmp/home/.local/state"
 sed 's/^/smoke: probe: /' "$tmp/probe.log"
+
+# Default folder: without --path the desktop makes $HOME/Desktop once ($tmp/home has no
+# user-dirs.dirs); a missing --path folder is not made.
+for run in default1 default2 missing; do
+  args=(--probe)
+  [[ $run == missing ]] && args+=(--path "$tmp/missing")
+  status=0
+  timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" "${args[@]}" >"$tmp/$run.log" 2>&1 || status=$?
+  [[ $status -eq 0 ]] || fail "default folder: $run exit $status"
+done
+[[ -d $tmp/home/Desktop ]] || fail "default folder: no $tmp/home/Desktop"
+grep -qxF "desktop created dir=$tmp/home/Desktop" "$tmp/default1.log" || fail "default folder: no 'desktop created' line"
+! grep -q '^warning: desktop folder' "$tmp/default1.log" || fail "default folder: a 'warning: desktop folder' line"
+! grep -q '^desktop created' "$tmp/default2.log" || fail "default folder: made twice"
+grep -qxF "desktop dir=$tmp/home/Desktop entries=0" "$tmp/default2.log" || fail "default folder: no 'desktop dir' line"
+[[ ! -e $tmp/missing ]] || fail "default folder: --path folder was made"
+grep -q "^warning: desktop folder $tmp/missing: " "$tmp/missing.log" || fail "default folder: no warning for the missing --path folder"
+grep -hE '^(desktop |warning: desktop)' "$tmp/default1.log" "$tmp/missing.log" | sed 's/^/smoke: run: /'
+echo "smoke: default folder ok"
 adwaita=/usr/share/icons/Adwaita/scalable/mimetypes
 if [[ -f /usr/share/icons/Adwaita/index.theme && -f /usr/share/mime/globs2 ]]; then
   expected=(
