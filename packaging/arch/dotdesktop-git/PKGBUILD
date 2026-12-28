@@ -31,6 +31,8 @@ prepare() {
 build() {
   cd "$_name"
   export CARGO_TARGET_DIR=target
+  # Cargo strips debug info from release builds; makepkg strips and splits it into -debug.
+  export CARGO_PROFILE_RELEASE_STRIP=false
   cargo build --frozen --release -p dotdesktop
 }
 
