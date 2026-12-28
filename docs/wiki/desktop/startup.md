@@ -22,6 +22,10 @@ What `dotdesktop` does from launch to its event loop, and how it ends.
 - Without `--path`: `XDG_DESKTOP_DIR` from `$XDG_CONFIG_HOME/user-dirs.dirs`, else `$HOME/Desktop` (`fileops::desktop_dir`). When that folder does not exist it is made and the log says `desktop created dir=<folder>`.
 - No `HOME`: `error: HOME is not set`, exit 2.
 
+## Theme and font
+
+At start the desktop reads the dotshell [theme](theme.md) for the highlight colour and the font family (`label::find_font`, `fc-match`; logs `font path=<file>`).
+
 ## Compositor detection
 
 `crates/desktop/src/platform.rs`

@@ -5,7 +5,7 @@ use std::{ops::Range, path::PathBuf, process::Command};
 
 use ab_glyph::{Font, FontRef, PxScale, PxScaleFont, ScaleFont, point};
 
-use crate::menu;
+use crate::{menu, theme::Theme};
 
 /// Label width in logical pixels: the grid cell width.
 pub const WIDTH: u32 = 96;
@@ -18,11 +18,12 @@ const ELLIPSIS: char = '…';
 /// Edit look: white space on each side of the text; `WIDTH - 2 * EDIT_PAD` is `MAX_TEXT`.
 const EDIT_PAD: u32 = 3;
 
-/// The font file of fontconfig's `sans-serif`, through `fc-match` in a child process.
-pub fn find_font() -> Option<PathBuf> {
-    // shortcut: fixed sans-serif pattern, read the user's GTK font setting when another font is needed
+/// The font file of `family` (the theme's `fontFamily`), else of `sans-serif`, through
+/// `fc-match` in a child process; fontconfig falls back to its best match.
+pub fn find_font(family: Option<&str>) -> Option<PathBuf> {
+    let pattern = family.map_or("sans-serif".into(), font_pattern);
     let output = Command::new("fc-match")
-        .args(["--format=%{file}", "sans-serif"])
+        .args(["--format=%{file}", &pattern])
         .output();
     let reason = match output {
         Err(e) => format!("fc-match: {e}"),
@@ -208,14 +209,36 @@ fn draw_line(
     }
 }
 
+/// A family name as a fontconfig pattern: `\`, `-`, `:` and `,` are escaped.
+fn font_pattern(family: &str) -> String {
+    family
+        .chars()
+        .flat_map(|c| match c {
+            '\\' | '-' | ':' | ',' => vec!['\\', c],
+            c => vec![c],
+        })
+        .collect()
+}
+
 /// Menu text left edge.
 const MENU_TEXT_X: f32 = 13.0;
-/// Menu border colour #c0bfbc, bytes B, G, R, A.
-const MENU_BORDER: [u8; 4] = [0xbc, 0xbf, 0xc0, 0xff];
+
+/// Opaque ARGB `color` as bytes B, G, R, A.
+fn bgra(color: u32) -> [u8; 4] {
+    let [_, r, g, b] = color.to_be_bytes();
+    [b, g, r, 0xff]
+}
 
 /// The context menu: premultiplied ARGB8888, `menu::WIDTH × (2 + ITEM_H * n)` logical pixels at
-/// `scale`; opaque white with a 1 px border, one black label per row. `None` font: no text.
-pub fn render_menu(font: Option<&FontRef>, labels: &[&str], scale: u32) -> Vec<u8> {
+/// `scale`; the theme's background with a 1 px border, one label per row in the text colour, the
+/// `hovered` row in the hover colour. `None` font: no text.
+pub fn render_menu(
+    font: Option<&FontRef>,
+    labels: &[&str],
+    scale: u32,
+    theme: &Theme,
+    hovered: Option<usize>,
+) -> Vec<u8> {
     let f = scale as f32 / 120.0;
     let (w, h) = (
         scaled(menu::WIDTH as u32, scale) as usize,
@@ -239,14 +262,26 @@ pub fn render_menu(font: Option<&FontRef>, labels: &[&str], scale: u32) -> Vec<u
         }
     }
     let b = scaled(1, scale).max(1) as usize;
+    // The hovered row's physical rows, between the borders.
+    let hover = hovered.map(|r| {
+        let top = 1 + menu::ITEM_H as u32 * r as u32;
+        scaled(top, scale) as usize..scaled(top + menu::ITEM_H as u32, scale) as usize
+    });
+    let (border, text) = (bgra(theme.menu_border), bgra(theme.menu_text));
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
+        let bg = match &hover {
+            Some(rows) if rows.contains(&y) => bgra(theme.menu_hover),
+            _ => bgra(theme.menu_bg),
+        };
         for x in 0..w {
             if x < b || y < b || x >= w - b || y >= h - b {
-                pixels.extend_from_slice(&MENU_BORDER);
+                pixels.extend_from_slice(&border);
             } else {
-                let v = (255.0 * (1.0 - coverage[y * w + x])).round() as u8;
-                pixels.extend_from_slice(&[v, v, v, 255]);
+                let c = coverage[y * w + x];
+                let mix =
+                    |i: usize| (bg[i] as f32 + (text[i] as f32 - bg[i] as f32) * c).round() as u8;
+                pixels.extend_from_slice(&[mix(0), mix(1), mix(2), 255]);
             }
         }
     }
@@ -324,7 +359,8 @@ fn wrap(chars: &[char], max: f32, width: impl Fn(&[char]) -> f32) -> Vec<Range<u
 
 #[cfg(test)]
 mod tests {
-    use super::{compose, layout, render_menu, scaled, wrap};
+    use super::{compose, font_pattern, layout, render_menu, scaled, wrap};
+    use crate::theme::Theme;
 
     fn lay(text: &str) -> (Vec<String>, bool) {
         layout(text, 90.0, |s| 10.0 * s.chars().count() as f32)
@@ -388,7 +424,7 @@ mod tests {
 
     #[test]
     fn menu_pixels_at_scale_2() {
-        let pixels = render_menu(None, &["Open", "Cut"], 240);
+        let pixels = render_menu(None, &["Open", "Cut"], 240, &Theme::default(), None);
         assert_eq!(pixels.len(), 320 * 116 * 4);
         let at = |x: usize, y: usize| &pixels[(y * 320 + x) * 4..][..4];
         for (x, y) in [(0, 0), (1, 1), (318, 114), (319, 115)] {
@@ -399,7 +435,7 @@ mod tests {
 
     #[test]
     fn menu_pixels_without_font() {
-        let pixels = render_menu(None, &["Open", "Cut"], 120);
+        let pixels = render_menu(None, &["Open", "Cut"], 120, &Theme::default(), None);
         assert_eq!(pixels.len(), 160 * 58 * 4);
         let at = |x: usize, y: usize| &pixels[(y * 160 + x) * 4..][..4];
         for (x, y) in [(0, 0), (159, 57), (80, 0)] {
@@ -408,6 +444,30 @@ mod tests {
         for (x, y) in [(80, 15), (80, 29)] {
             assert_eq!(at(x, y), [0xff; 4], "({x}, {y})");
         }
+    }
+
+    #[test]
+    fn menu_pixels_themed_with_hover() {
+        let theme = Theme {
+            menu_bg: 0xFF1E_1E2E,
+            menu_border: 0xFF58_5B70,
+            menu_hover: 0xFF45_475A,
+            ..Theme::default()
+        };
+        let pixels = render_menu(None, &["Open", "Cut"], 120, &theme, Some(1));
+        let at = |x: usize, y: usize| &pixels[(y * 160 + x) * 4..][..4];
+        assert_eq!(at(0, 0), [0x70, 0x5b, 0x58, 0xff]);
+        assert_eq!(at(80, 15), [0x2e, 0x1e, 0x1e, 0xff]);
+        assert_eq!(at(80, 28), [0x2e, 0x1e, 0x1e, 0xff]);
+        assert_eq!(at(80, 29), [0x5a, 0x47, 0x45, 0xff]);
+        assert_eq!(at(80, 56), [0x5a, 0x47, 0x45, 0xff]);
+        assert_eq!(at(80, 57), [0x70, 0x5b, 0x58, 0xff]);
+    }
+
+    #[test]
+    fn font_pattern_escapes() {
+        assert_eq!(font_pattern("Inter"), "Inter");
+        assert_eq!(font_pattern("Noto Sans-CJK:x,y"), "Noto Sans\\-CJK\\:x\\,y");
     }
 
     #[test]

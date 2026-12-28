@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- The context menu, the selection highlight and the label font follow the active dotshell theme (menu: `bgBase`, `bgBorder`, `textPrimary`, `bgCardHover`; highlight: `accent` at 50 %; font: `fontFamily`). Without dotshell the built-in look stays.
+
 ### Changed
 
 - A drop on the desktop or on a desktop folder icon moves (a rename) when the files are on the same filesystem as the target folder, and copies from another drive or a network location. Before, drops from other applications always copied and the desktop's own drags always moved. Shift and Ctrl still choose.

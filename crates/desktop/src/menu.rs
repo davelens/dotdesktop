@@ -6,14 +6,11 @@ use std::{error::Error, fs};
 
 use ab_glyph::FontRef;
 use smithay_client_toolkit::{
-    compositor::{Region, Surface},
+    compositor::Surface,
     reexports::{
         client::{
             Connection, QueueHandle,
-            protocol::{
-                wl_buffer::WlBuffer, wl_pointer::WlPointer, wl_subsurface::WlSubsurface,
-                wl_surface::WlSurface,
-            },
+            protocol::{wl_buffer::WlBuffer, wl_pointer::WlPointer, wl_surface::WlSurface},
         },
         protocols::{
             wp::viewporter::client::wp_viewport::WpViewport,
@@ -26,6 +23,7 @@ use smithay_client_toolkit::{
         popup::{Popup, PopupConfigure, PopupHandler},
         window::{Window, WindowConfigure, WindowHandler},
     },
+    shm::Shm,
 };
 
 use crate::{
@@ -35,6 +33,7 @@ use crate::{
     label,
     select::press_changes,
     shm_buffer,
+    theme::{self, Theme},
 };
 
 const BTN_RIGHT: u32 = 0x111;
@@ -86,9 +85,30 @@ pub struct Menu {
     /// Shows the menu buffer (drawn at the output scale) at its logical size; `None` without
     /// `wp_viewporter`.
     viewport: Option<WpViewport>,
-    /// The hover highlight; `None` without `wp_viewporter`.
-    hover: Option<(WlSubsurface, WlSurface, WpViewport)>,
+    /// Read at the open; the menu is drawn again with each hover change.
+    theme: Theme,
+    /// The font bytes, kept until the menu closes; `None` without a usable font.
+    font: Option<Vec<u8>>,
     hovered: Option<usize>,
+}
+
+/// The menu of `kind` with the `hovered` row, drawn at `scale`.
+fn menu_buffer(
+    shm: &Shm,
+    kind: Kind,
+    theme: &Theme,
+    font: Option<&[u8]>,
+    hovered: Option<usize>,
+    scale: u32,
+    qh: &QueueHandle<State>,
+) -> Result<WlBuffer, Box<dyn Error>> {
+    let labels: Vec<&str> = items(kind).iter().map(|(_, label)| *label).collect();
+    let font = font.and_then(|data| FontRef::try_from_slice(data).ok());
+    let pixels = label::render_menu(font.as_ref(), &labels, scale, theme, hovered);
+    let h = 2 + ITEM_H as u32 * labels.len() as u32;
+    let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
+    let (w, h) = (label::scaled(WIDTH as u32, scale), label::scaled(h, scale));
+    shm_buffer(shm, w, h, fill, qh)
 }
 
 impl State {
@@ -118,33 +138,33 @@ impl State {
             Some(_) => Kind::Icon,
             None => Kind::Desktop,
         };
-        let labels: Vec<&str> = items(kind).iter().map(|(_, label)| *label).collect();
-        // Font bytes live only until the menu is drawn.
-        let data = self.font.as_ref().and_then(|path| fs::read(path).ok());
-        let font = data
-            .as_deref()
-            .and_then(|d| FontRef::try_from_slice(d).ok());
+        let theme = theme::load(|key| std::env::var(key).ok());
+        let font = (self.font.as_ref())
+            .and_then(|path| fs::read(path).ok())
+            .filter(|data| FontRef::try_from_slice(data).is_ok());
         if font.is_none() {
             eprintln!("warning: menu: no font");
         }
-        let pixels = label::render_menu(font.as_ref(), &labels, self.scale);
-        drop(font);
-        drop(data);
-        let h = 2 + ITEM_H * labels.len() as i32;
-        let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-        let (bw, bh) = (
-            label::scaled(WIDTH as u32, self.scale),
-            label::scaled(h as u32, self.scale),
+        let h = 2 + ITEM_H * items(kind).len() as i32;
+        let buffer = menu_buffer(
+            &self.shm,
+            kind,
+            &theme,
+            font.as_deref(),
+            None,
+            self.scale,
+            qh,
         );
-        let popup = shm_buffer(&self.shm, bw, bh, fill, qh).and_then(|buffer| {
-            match self.menu_popup(pointer, (x, y), h, serial, qh) {
-                Ok(popup) => Ok((popup, buffer)),
-                Err(e) => {
-                    buffer.destroy();
-                    Err(e)
-                }
-            }
-        });
+        let popup =
+            buffer.and_then(
+                |buffer| match self.menu_popup(pointer, (x, y), h, serial, qh) {
+                    Ok(popup) => Ok((popup, buffer)),
+                    Err(e) => {
+                        buffer.destroy();
+                        Err(e)
+                    }
+                },
+            );
         let (popup, buffer) = match popup {
             Ok(made) => made,
             Err(e) => return eprintln!("warning: menu: {e}"),
@@ -153,17 +173,6 @@ impl State {
             let viewport = viewporter.get_viewport(popup.wl_surface(), qh, ());
             viewport.set_destination(WIDTH, h);
             viewport
-        });
-        let hover = self.viewporter.as_ref().map(|viewporter| {
-            let (subsurface, surface) = self
-                .subcompositor
-                .create_subsurface(popup.wl_surface().clone(), qh);
-            let viewport = viewporter.get_viewport(&surface, qh, ());
-            match Region::new(&self.compositor_state) {
-                Ok(region) => surface.set_input_region(Some(region.wl_region())),
-                Err(e) => eprintln!("warning: menu hover input region: {e}"),
-            }
-            (subsurface, surface, viewport)
         });
         let names: Vec<&str> = items(kind).iter().map(|(a, _)| a.name()).collect();
         let kind_name = match kind {
@@ -179,7 +188,8 @@ impl State {
             kind,
             buffer,
             viewport,
-            hover,
+            theme,
+            font,
             hovered: None,
         });
     }
@@ -247,9 +257,9 @@ impl State {
         let row = row_at(x, y, items(kind).len());
         match event.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                self.menu_hover(row)
+                self.menu_hover(row, qh)
             }
-            PointerEventKind::Leave { .. } => self.menu_hover(None),
+            PointerEventKind::Leave { .. } => self.menu_hover(None, qh),
             PointerEventKind::Release {
                 button: BTN_LEFT,
                 serial,
@@ -270,28 +280,34 @@ impl State {
         true
     }
 
-    fn menu_hover(&mut self, row: Option<usize>) {
+    /// Draws the menu again with `row` in the theme's hover colour.
+    fn menu_hover(&mut self, row: Option<usize>, qh: &QueueHandle<State>) {
         let Some(menu) = self.menu.as_mut().filter(|menu| menu.hovered != row) else {
             return;
         };
         menu.hovered = row;
         let name = row.map_or("none", |r| items(menu.kind)[r].0.name());
         println!("menu hover item={name}");
-        let Some((subsurface, surface, viewport)) = &menu.hover else {
-            return;
+        let menu = self.menu.as_ref().expect("checked above");
+        let buffer = menu_buffer(
+            &self.shm,
+            menu.kind,
+            &menu.theme,
+            menu.font.as_deref(),
+            row,
+            self.scale,
+            qh,
+        );
+        let buffer = match buffer {
+            Ok(buffer) => buffer,
+            Err(e) => return eprintln!("warning: menu: {e}"),
         };
-        match row {
-            Some(r) => {
-                subsurface.set_position(1, 1 + ITEM_H * r as i32);
-                viewport.set_destination(WIDTH - 2, ITEM_H);
-                surface.attach(Some(&self.highlight_buffer), 0, 0);
-                surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-            }
-            None => surface.attach(None, 0, 0),
-        }
+        let menu = self.menu.as_mut().expect("checked above");
+        let surface = menu.popup.wl_surface();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.commit();
-        // Sync mode: the subsurface changes apply with this commit.
-        menu.popup.wl_surface().commit();
+        std::mem::replace(&mut menu.buffer, buffer).destroy();
     }
 
     /// Destroys the hover parts, the popup and the menu buffer.
@@ -299,11 +315,6 @@ impl State {
         let Some(menu) = self.menu.take() else {
             return;
         };
-        if let Some((subsurface, surface, viewport)) = menu.hover {
-            viewport.destroy();
-            subsurface.destroy();
-            surface.destroy();
-        }
         if let Some(viewport) = menu.viewport {
             viewport.destroy();
         }

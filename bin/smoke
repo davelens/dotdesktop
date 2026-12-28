@@ -1521,6 +1521,22 @@ pixels 850 315 000000
 menu_lines "$mark"
 echo "smoke: menu desktop escape ok"
 
+# Theme: dotshell's state files in $tmp/home colour the menu at its next open; removed after.
+dotshell=$tmp/home/.local/share/dotshell
+mkdir -p "$dotshell/themes"
+printf '{"theme": "smoke"}\n' >"$dotshell/general.json"
+printf '{"name": "Smoke", "_catppuccin": {"bgBase": "base"}, "bgBase": "#1e1e2e", "bgBorder": "#585b70", "bgCardHover": "#45475a", "textPrimary": "#cdd6f4", "accent": "#89b4fa"}\n' \
+  >"$dotshell/themes/smoke.json"
+keys theme1 1 rclick:700:300
+menu_shown "menu theme"
+logged "$mark" "theme name=smoke path=$dotshell/themes/smoke.json"
+pixels 850 315 1e1e2e 700 315 585b70
+keys theme2 1 escape
+after "$mark" '^menu close reason=escape$' || fail "menu theme: no 'menu close reason=escape'"
+rm -r "$dotshell"
+menu_lines "$mark"
+echo "smoke: menu theme ok"
+
 keys 21 3 click:64:606 rclick:700:300
 menu_shown "menu press outside"
 in_order "$mark" "select uri=$one_uri" "selected=1" "menu open kind=desktop x=700 y=300 items=paste" \

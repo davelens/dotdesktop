@@ -10,6 +10,7 @@ mod positions;
 mod raster;
 mod rename;
 mod select;
+mod theme;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -184,7 +185,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let mime_db = fileops::MimeDb::load(&fileops::data_dirs(env));
     // shortcut: fixed Adwaita theme, read the user's icon theme setting when another theme is needed
     let theme = fileops::IconTheme::load("Adwaita", &fileops::icon_dirs(env));
-    let font = label::find_font();
+    // shortcut: the colours of the highlight and the font are read at start; restart after a theme change (the menu reads its colours at each open)
+    let colors = theme::load(env);
+    let highlight = colors.highlight();
+    let font = label::find_font(colors.font_family.as_deref());
     match &font {
         Some(path) => println!("font path={}", path.display()),
         None => println!("font none"),
@@ -219,8 +223,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let (buffer, highlight_buffer) = match strategy {
         BackgroundStrategy::SinglePixel => {
             let manager = globals.bind::<WpSinglePixelBufferManagerV1, _, _>(&qh, 1..=1, ())?;
-            // Premultiplied 32-bit channels of HIGHLIGHT.
-            let [a, r, g, b] = HIGHLIGHT.to_be_bytes().map(|c| u32::from(c) * 0x0101_0101);
+            // Premultiplied 32-bit channels of the highlight.
+            let [a, r, g, b] = highlight.to_be_bytes().map(|c| u32::from(c) * 0x0101_0101);
             (
                 Some(manager.create_u32_rgba_buffer(0, 0, 0, 0, &qh, ())),
                 manager.create_u32_rgba_buffer(r, g, b, a, &qh, ()),
@@ -228,7 +232,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         }
         BackgroundStrategy::TinyShm => (
             Some(solid_shm_buffer(&shm, 1, 1, 0, &qh)?),
-            solid_shm_buffer(&shm, 1, 1, HIGHLIGHT, &qh)?,
+            solid_shm_buffer(&shm, 1, 1, highlight, &qh)?,
         ),
         BackgroundStrategy::FullShm => (
             None,
@@ -236,7 +240,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
                 &shm,
                 icon::CELL_W as u32,
                 icon::CELL_H as u32,
-                HIGHLIGHT,
+                highlight,
                 &qh,
             )?,
         ),
@@ -375,9 +379,6 @@ fn layer_surface(
     });
     layer
 }
-
-/// Selection highlight colour, premultiplied ARGB: Adwaita accent blue #3584e4 at alpha 0x80.
-const HIGHLIGHT: u32 = 0x801A_4272;
 
 /// An ARGB8888 buffer filled with one premultiplied colour; `0` is fully transparent.
 fn solid_shm_buffer(
