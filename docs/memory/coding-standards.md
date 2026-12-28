@@ -8,7 +8,9 @@
 
 ## Packaging
 
-- `packaging/arch/PKGBUILD` (`dotdesktop-git`) builds the committed HEAD of this repository with `makepkg`. It installs `/usr/bin/dotdesktop` and the optional user unit `contrib/systemd/dotdesktop.service` (bound to `graphical-session.target`). The code itself has no systemd dependency.
+- License: MIT (`LICENSE`, `license` in each crate manifest).
+- `packaging/README.md` has the release and repository steps. Arch: `packaging/arch/dotdesktop` (tag tarball) and `packaging/arch/dotdesktop-git` (`master`) install `/usr/bin/dotdesktop` and the optional user unit `contrib/systemd/dotdesktop.service` (bound to `graphical-session.target`). Void: `packaging/void/srcpkgs/dotdesktop/template` (`build_style=cargo`, no service; started by the compositor). Both build from `https://github.com/davelens/dotdesktop`. The code itself has no systemd dependency.
+- A version bump changes `crates/desktop/Cargo.toml`, the release PKGBUILD and the Void template together.
 
 ## Full check
 

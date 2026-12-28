@@ -1,4 +1,5 @@
-/dotdesktop/
-/src/
-/pkg/
+src/
+pkg/
+*/dotdesktop/
 *.pkg.tar.*
+*.tar.gz

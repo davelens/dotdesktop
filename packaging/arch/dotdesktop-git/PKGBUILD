@@ -1,18 +1,18 @@
-# Builds the committed HEAD of this repository: cd packaging/arch && makepkg -si
+# Development package: builds the GitHub master branch. Steps: packaging/README.md
 pkgname=dotdesktop-git
 _name=dotdesktop
 pkgver=0.1.0.r0.g0000000
 pkgrel=1
 pkgdesc='Memory-friendly desktop icon layer for wlr-layer-shell Wayland compositors'
 arch=('x86_64' 'aarch64')
-# shortcut: no license chosen yet, set the SPDX identifier when the project gets a LICENSE file
-license=('unknown')
+url='https://github.com/davelens/dotdesktop'
+license=('MIT')
 depends=('gcc-libs' 'glibc' 'libxkbcommon' 'fontconfig' 'shared-mime-info')
 makedepends=('cargo' 'git')
 optdepends=('adwaita-icon-theme: file type icons (placeholders without it)')
 provides=("$_name")
 conflicts=("$_name")
-source=("$_name::git+file://${startdir%/packaging/arch}")
+source=("$_name::git+$url.git")
 sha256sums=('SKIP')
 
 pkgver() {
@@ -44,4 +44,5 @@ package() {
   cd "$_name"
   install -Dm755 -t "$pkgdir/usr/bin/" "target/release/$_name"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/user/" contrib/systemd/dotdesktop.service
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
 }

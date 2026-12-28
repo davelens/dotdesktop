@@ -1,0 +1,19 @@
+# Template file for 'dotdesktop'
+pkgname=dotdesktop
+version=0.1.0
+revision=1
+build_style=cargo
+make_install_args="--path crates/desktop"
+hostmakedepends="pkg-config"
+makedepends="libxkbcommon-devel"
+depends="fontconfig shared-mime-info"
+short_desc="Memory-friendly desktop icon layer for Wayland compositors"
+maintainer="davelens <github@davelens.be>"
+license="MIT"
+homepage="https://github.com/davelens/dotdesktop"
+distfiles="${homepage}/archive/refs/tags/v${version}.tar.gz"
+checksum=PLACEHOLDER-run-xgensum-after-tagging
+
+post_install() {
+	vlicense LICENSE
+}

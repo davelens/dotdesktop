@@ -1,0 +1,38 @@
+# Release package: builds the GitHub tarball of tag v$pkgver. Steps: packaging/README.md
+pkgname=dotdesktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Memory-friendly desktop icon layer for wlr-layer-shell Wayland compositors'
+arch=('x86_64' 'aarch64')
+url='https://github.com/davelens/dotdesktop'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'fontconfig' 'shared-mime-info')
+makedepends=('cargo')
+optdepends=('adwaita-icon-theme: file type icons (placeholders without it)')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# Fails until the tag is on GitHub; then run updpkgsums.
+sha256sums=('PLACEHOLDER-run-updpkgsums-after-tagging')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p dotdesktop
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin/" "target/release/$pkgname"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user/" contrib/systemd/dotdesktop.service
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/" LICENSE
+}
