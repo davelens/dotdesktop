@@ -1,8 +1,9 @@
 //! In-place label edit: F2 on one selected icon puts an edit look on its label surface; Enter
 //! renames the file in the desktop folder, never over an existing name; Escape or a left press
-//! cancels. Plain keyboard input: no IME, no text selection, chars not grapheme clusters.
+//! cancels. A new entry starts with its name before the extension selected. Plain keyboard input:
+//! no IME, no selection by keys or pointer, chars not grapheme clusters.
 
-use std::fs;
+use std::{collections::HashSet, fs};
 
 use ab_glyph::FontRef;
 use smithay_client_toolkit::{
@@ -11,26 +12,77 @@ use smithay_client_toolkit::{
     shell::WaylandSurface,
 };
 
-use crate::{State, label, select::press_changes, shm_buffer};
+use crate::{State, keys::KeyAction, label, positions, select::press_changes, shm_buffer};
 
 pub struct Text {
     pub chars: Vec<char>,
     /// A char index, `0..=chars.len()`.
     pub caret: usize,
+    /// The other end of the selection; `caret` without one.
+    anchor: usize,
 }
 
 impl Text {
     pub fn new(name: &str) -> Text {
         let chars: Vec<char> = name.chars().collect();
         let caret = chars.len();
-        Text { chars, caret }
+        Text {
+            chars,
+            caret,
+            anchor: caret,
+        }
+    }
+
+    /// The name with the part before the extension selected (a folder's whole name), so typing
+    /// replaces it; the caret at the selection's end.
+    pub fn stem_selected(name: &str, folder: bool) -> Text {
+        let mut text = Text::new(name);
+        if !folder
+            && let Some(dot) = text
+                .chars
+                .iter()
+                .rposition(|&c| c == '.')
+                .filter(|&d| d > 0)
+        {
+            text.caret = dot;
+        }
+        text.anchor = 0;
+        text
+    }
+
+    /// The selected chars; `None` without a selection.
+    pub fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let range = self.anchor.min(self.caret)..self.anchor.max(self.caret);
+        (!range.is_empty()).then_some(range)
     }
 
     pub fn string(&self) -> String {
         self.chars.iter().collect()
     }
 
+    /// An action on a selection: arrows go to its start or end, a deletion or an insert replaces
+    /// it. Every action ends the selection.
     pub fn apply(&mut self, action: &EditAction) {
+        if let Some(range) = self.selection() {
+            self.caret = range.start;
+            match action {
+                EditAction::Right => self.caret = range.end,
+                EditAction::Backspace | EditAction::Delete | EditAction::Insert(_) => {
+                    self.chars.drain(range);
+                }
+                _ => {}
+            }
+            self.anchor = self.caret;
+            match action {
+                EditAction::Home | EditAction::End | EditAction::Insert(_) => {}
+                _ => return,
+            }
+        }
+        self.apply_plain(action);
+        self.anchor = self.caret;
+    }
+
+    fn apply_plain(&mut self, action: &EditAction) {
         let len = self.chars.len();
         match action {
             EditAction::Left => self.caret = self.caret.saturating_sub(1),
@@ -103,8 +155,49 @@ impl Edit {
 }
 
 impl State {
-    /// F2: starts an edit of the one selected icon.
-    pub fn rename_start(&mut self, qh: &QueueHandle<State>) {
+    /// "New Folder" and "New Text File": makes the entry in the desktop folder, in the free cell
+    /// nearest `at` (else the first free cell), selects it and starts its rename.
+    pub fn new_entry(
+        &mut self,
+        action: KeyAction,
+        at: Option<(i32, i32)>,
+        qh: &QueueHandle<State>,
+    ) {
+        let made = match action {
+            KeyAction::NewFolder => fileops::create_folder(&self.desktop),
+            _ => fileops::create_text_file(&self.desktop),
+        };
+        let path = match made {
+            Ok(path) => path,
+            Err(e) => return eprintln!("warning: {}: {e}", action.name()),
+        };
+        println!("new uri={}", fileops::file_uri(&path));
+        if let (Some(at), Some(name)) = (at, path.file_name()) {
+            let grid = self.grid();
+            let taken: HashSet<positions::Cell> = self.icons.iter().map(|icon| icon.cell).collect();
+            let cell = positions::cells_from(grid.cell_at(at), grid.columns, grid.rows)
+                .find(|cell| !taken.contains(cell))
+                .expect("cells continue right of the last column");
+            self.dropped
+                .insert(name.to_string_lossy().into_owned(), cell);
+        }
+        // Without waiting for the watch; its later wakeup keeps all icons.
+        let entries = fileops::list(&self.desktop).unwrap_or_else(|e| {
+            eprintln!("warning: desktop folder {}: {e}", self.desktop.display());
+            Vec::new()
+        });
+        self.sync(entries, qh);
+        self.layer.commit();
+        if let Some(i) = self.icons.iter().position(|icon| icon.entry.path == path) {
+            self.apply_changes(press_changes(&self.selection(), Some(i)), qh);
+            self.cursor = Some(self.icons[i].uri.clone());
+            self.rename_start(true, qh);
+        }
+    }
+
+    /// F2: starts an edit of the one selected icon, the caret at the end; with `select_stem` the
+    /// name before the extension is selected (a new entry).
+    pub fn rename_start(&mut self, select_stem: bool, qh: &QueueHandle<State>) {
         let selected: Vec<usize> = (self.icons.iter().enumerate())
             .filter(|(_, icon)| icon.selected())
             .map(|(i, _)| i)
@@ -125,9 +218,14 @@ impl State {
         if let Err(e) = FontRef::try_from_slice(&font) {
             return eprintln!("warning: font {}: {e}", path.display());
         }
-        let text = Text::new(&icon.entry.name);
+        let text = match select_stem {
+            true => Text::stem_selected(&icon.entry.name, icon.entry.kind == fileops::Kind::Folder),
+            false => Text::new(&icon.entry.name),
+        };
+        let select =
+            (text.selection()).map_or(String::new(), |r| format!(" select={}..{}", r.start, r.end));
         println!(
-            "rename start uri={} text={} caret={}",
+            "rename start uri={} text={} caret={}{select}",
             icon.uri,
             text.string(),
             text.caret
@@ -227,7 +325,14 @@ impl State {
         let Ok(font) = FontRef::try_from_slice(&edit.font) else {
             return;
         };
-        let label = label::render_edit(&font, &edit.text.chars, edit.text.caret, self.scale);
+        let label = label::render_edit(
+            &font,
+            &edit.text.chars,
+            edit.text.caret,
+            edit.text.selection(),
+            self.colors.accent,
+            self.scale,
+        );
         let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
         let buffer = shm_buffer(&self.shm, label.width, label.buffer_height, fill, qh)
             .expect("create edit label wl_shm buffer");
@@ -285,5 +390,45 @@ mod tests {
         step(EditAction::Right, "é.tx", 4);
         step(EditAction::Left, "é.tx", 3);
         step(EditAction::Insert("ab".into()), "é.tabx", 5);
+    }
+
+    #[test]
+    fn stem_selected() {
+        let file = Text::stem_selected("New Text File.txt", false);
+        assert_eq!((file.selection(), file.caret), (Some(0..13), 13));
+        let folder = Text::stem_selected("New Folder", true);
+        assert_eq!(folder.selection(), Some(0..10));
+        assert_eq!(Text::stem_selected("v1.2", true).selection(), Some(0..4));
+        assert_eq!(
+            Text::stem_selected(".hidden", false).selection(),
+            Some(0..7)
+        );
+        assert_eq!(
+            Text::stem_selected("a.tar.gz", false).selection(),
+            Some(0..5)
+        );
+        assert_eq!(Text::new("x.txt").selection(), None);
+    }
+
+    #[test]
+    fn selection_edits() {
+        let run = |action: EditAction| {
+            let mut text = Text::stem_selected("New Text File.txt", false);
+            text.apply(&action);
+            (text.string(), text.caret, text.selection())
+        };
+        assert_eq!(
+            run(EditAction::Insert("n".into())),
+            ("n.txt".into(), 1, None)
+        );
+        assert_eq!(run(EditAction::Backspace), (".txt".into(), 0, None));
+        assert_eq!(run(EditAction::Delete), (".txt".into(), 0, None));
+        assert_eq!(run(EditAction::Left), ("New Text File.txt".into(), 0, None));
+        assert_eq!(
+            run(EditAction::Right),
+            ("New Text File.txt".into(), 13, None)
+        );
+        assert_eq!(run(EditAction::Home), ("New Text File.txt".into(), 0, None));
+        assert_eq!(run(EditAction::End), ("New Text File.txt".into(), 17, None));
     }
 }

@@ -114,8 +114,16 @@ pub fn render(font: &FontRef, name: &str, scale: u32) -> Label {
 }
 
 /// The edit look of a label: black left-aligned text and a 1 px caret on opaque white, wrapped
-/// by chars without a line limit.
-pub fn render_edit(font: &FontRef, chars: &[char], caret: usize, scale: u32) -> Label {
+/// by chars without a line limit. A `selection` has `accent` at 25 % under its chars (libadwaita's
+/// text selection) and no caret.
+pub fn render_edit(
+    font: &FontRef,
+    chars: &[char],
+    caret: usize,
+    selection: Option<Range<usize>>,
+    accent: u32,
+    scale: u32,
+) -> Label {
     let (logical, scaled) = fonts(font, scale);
     let lines = wrap(chars, MAX_TEXT, |s| advance(&logical, s.iter().copied()));
     let line_height = logical.height() + logical.line_gap();
@@ -137,21 +145,45 @@ pub fn render_edit(font: &FontRef, chars: &[char], caret: usize, scale: u32) -> 
             &mut coverage,
         );
     }
-    let (i, line) = (lines.iter().enumerate())
-        .rfind(|(_, line)| line.start <= caret)
-        .expect("wrap gives at least one line");
-    let x = (pad + advance(&scaled, chars[line.start..caret].iter().copied())) as usize;
-    let caret_w = self::scaled(1, scale).max(1) as usize;
-    let top = pad + i as f32 * line_height;
-    for y in top as usize..((top + line_height).ceil() as usize).min(h) {
-        for x in x.min(w - caret_w)..x.min(w - caret_w) + caret_w {
-            coverage[y * w + x] = 1.0;
+    let x_at = |line: &Range<usize>, end: usize| {
+        (pad + advance(&scaled, chars[line.start..end].iter().copied())) as usize
+    };
+    let rows = |i: usize| {
+        let top = pad + i as f32 * line_height;
+        top as usize..((top + line_height).ceil() as usize).min(h)
+    };
+    let mut selected = vec![false; w * h];
+    match &selection {
+        Some(sel) => {
+            for (i, line) in lines.iter().enumerate() {
+                let (a, b) = (sel.start.max(line.start), sel.end.min(line.end));
+                if a < b {
+                    for y in rows(i) {
+                        selected[y * w + x_at(line, a).min(w)..y * w + x_at(line, b).min(w)]
+                            .fill(true);
+                    }
+                }
+            }
+        }
+        None => {
+            let (i, line) = (lines.iter().enumerate())
+                .rfind(|(_, line)| line.start <= caret)
+                .expect("wrap gives at least one line");
+            let caret_w = self::scaled(1, scale).max(1) as usize;
+            let x = x_at(line, caret).min(w - caret_w);
+            for y in rows(i) {
+                coverage[y * w + x..y * w + x + caret_w].fill(1.0);
+            }
         }
     }
-    let pixels = (coverage.iter())
-        .flat_map(|&c| {
-            let v = (255.0 * (1.0 - c)).round() as u8;
-            [v, v, v, 255]
+    let [_, ar, ag, ab] = accent.to_be_bytes();
+    let tint = |c: u8| 255.0 - (255.0 - f32::from(c)) * 0.25;
+    let select_bg = [tint(ab), tint(ag), tint(ar)];
+    let pixels = (coverage.iter().zip(&selected))
+        .flat_map(|(&c, &sel)| {
+            let bg = if sel { select_bg } else { [255.0; 3] };
+            let [b, g, r] = bg.map(|v| (v * (1.0 - c)).round() as u8);
+            [b, g, r, 255]
         })
         .collect();
     Label {

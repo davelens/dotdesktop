@@ -56,7 +56,11 @@ pub fn items(kind: Kind) -> &'static [(KeyAction, &'static str)] {
             (KeyAction::Rename, "Rename…"),
             (KeyAction::Trash, "Move to Trash"),
         ],
-        Kind::Desktop => &[(KeyAction::Paste, "Paste")],
+        Kind::Desktop => &[
+            (KeyAction::NewFolder, "New Folder"),
+            (KeyAction::NewTextFile, "New Text File"),
+            (KeyAction::Paste, "Paste"),
+        ],
     }
 }
 
@@ -85,6 +89,8 @@ pub struct Menu {
     /// Shows the menu buffer (drawn at the output scale) at its logical size; `None` without
     /// `wp_viewporter`.
     viewport: Option<WpViewport>,
+    /// The layer position of the right press: new entries go to the free cell nearest it.
+    at: (i32, i32),
     /// Read at the open; the menu is drawn again with each hover change.
     theme: Theme,
     /// The font bytes, kept until the menu closes; `None` without a usable font.
@@ -188,6 +194,7 @@ impl State {
             kind,
             buffer,
             viewport,
+            at: (x, y),
             theme,
             font,
             hovered: None,
@@ -252,7 +259,7 @@ impl State {
             }
             return false;
         }
-        let kind = menu.kind;
+        let (kind, at) = (menu.kind, menu.at);
         let (x, y) = event.position;
         let row = row_at(x, y, items(kind).len());
         match event.kind {
@@ -271,8 +278,15 @@ impl State {
                 let action = items(kind)[row].0;
                 println!("menu activate item={}", action.name());
                 self.menu_close("activate");
-                if let Some(seat) = pointer_seat(pointer).cloned() {
-                    self.key(action, &seat, serial, qh);
+                match action {
+                    KeyAction::NewFolder | KeyAction::NewTextFile => {
+                        self.new_entry(action, Some(at), qh)
+                    }
+                    _ => {
+                        if let Some(seat) = pointer_seat(pointer).cloned() {
+                            self.key(action, &seat, serial, qh);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -387,7 +401,14 @@ mod tests {
                 (KeyAction::Trash, "Move to Trash"),
             ]
         );
-        assert_eq!(items(Kind::Desktop), [(KeyAction::Paste, "Paste")]);
+        assert_eq!(
+            items(Kind::Desktop),
+            [
+                (KeyAction::NewFolder, "New Folder"),
+                (KeyAction::NewTextFile, "New Text File"),
+                (KeyAction::Paste, "Paste")
+            ]
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
+- New Folder and New Text File in the desktop context menu: an empty `New Folder` or `New Text File.txt` (numbered when the name is taken) at the right-click position, selected and ready to rename, with the name before the extension selected so typing replaces it.
 - Folder icons take the dotshell theme's accent colour: their main colour becomes the accent, their shading and emblems a variation of it. A theme change recolours them at once. Without dotshell the icon theme's own folders stay.
 
 ## [0.3.0] - 2026-12-28

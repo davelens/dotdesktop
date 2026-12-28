@@ -37,6 +37,8 @@ pub enum KeyAction {
     Cut,
     Paste,
     Trash,
+    NewFolder,
+    NewTextFile,
 }
 
 impl KeyAction {
@@ -55,6 +57,8 @@ impl KeyAction {
             KeyAction::Cut => "cut",
             KeyAction::Paste => "paste",
             KeyAction::Trash => "trash",
+            KeyAction::NewFolder => "new-folder",
+            KeyAction::NewTextFile => "new-text-file",
         }
     }
 }
@@ -102,11 +106,14 @@ impl State {
                 let all = vec![true; selected.len()];
                 return self.apply_changes(band_changes(&selected, &all), qh);
             }
-            KeyAction::Rename => return self.rename_start(qh),
+            KeyAction::Rename => return self.rename_start(false, qh),
             KeyAction::Copy => return self.clipboard_set(Intent::Copy, seat, serial, qh),
             KeyAction::Cut => return self.clipboard_set(Intent::Cut, seat, serial, qh),
             KeyAction::Paste => return self.paste(seat, serial),
             KeyAction::Trash => return self.trash_selected(),
+            KeyAction::NewFolder | KeyAction::NewTextFile => {
+                return self.new_entry(action, None, qh);
+            }
         };
         let positions: Vec<_> = self.icons.iter().map(|icon| icon.position).collect();
         if let Some(t) = arrow_target(&selected, self.cursor_index(), &positions, dir) {

@@ -1512,7 +1512,7 @@ menu_shown() {
 
 keys 19 1 rclick:700:300
 menu_shown "menu desktop escape"
-in_order "$mark" "menu open kind=desktop x=700 y=300 items=paste" "menu configure x=700 y=300 w=160 h=30"
+in_order "$mark" "menu open kind=desktop x=700 y=300 items=new-folder,new-text-file,paste" "menu configure x=700 y=300 w=160 h=86"
 quiet_after "$mark" '^(select |unselect |selected=)'
 pixels 850 315 ffffff
 menu_lines "$mark"
@@ -1558,8 +1558,8 @@ echo "smoke: menu theme ok"
 
 keys 21 3 click:64:606 rclick:700:300
 menu_shown "menu press outside"
-in_order "$mark" "select uri=$one_uri" "selected=1" "menu open kind=desktop x=700 y=300 items=paste" \
-  "menu configure x=700 y=300 w=160 h=30"
+in_order "$mark" "select uri=$one_uri" "selected=1" "menu open kind=desktop x=700 y=300 items=new-folder,new-text-file,paste" \
+  "menu configure x=700 y=300 w=160 h=86"
 quiet_after "$mark" '^unselect '
 menu_lines "$mark"
 keys 22 1 click:1000:300
@@ -1665,7 +1665,7 @@ printf m1 >"$tmp/src/m1.txt"
 clip_set menu x-special/gnome-copied-files "cut\\nfile://$tmp/src/m1.txt"
 keys 35 1 rclick:700:300
 menu_shown "menu paste"
-keys 36 2 click:760:315
+keys 36 2 click:760:371
 after "$mark" '^clipboard offer none$' || fail "menu paste: no 'clipboard offer none'"
 in_order "$mark" "menu activate item=paste" "menu close reason=activate" \
   "paste mime=x-special/gnome-copied-files" "paste intent=cut uris=1" \
@@ -1680,6 +1680,45 @@ mark=$(wc -l <"$tmp/run.log")
 rm "$tmp/desktop/m1.txt"
 trash_done "menu paste"
 echo "smoke: menu paste ok"
+
+# New Folder and New Text File: made in the desktop folder at the free cell nearest the right
+# press, selected, with their rename started and the name before the extension selected (the
+# accent at 25 % over white under it, left of it the white pad). Escape keeps the folder name;
+# typing replaces the file's selection and keeps '.txt'. Removed after.
+nf_uri="file://$tmp/desktop/New%20Folder"
+nt_uri="file://$tmp/desktop/New%20Text%20File.txt"
+keys 37 1 rclick:700:300
+menu_shown "menu new folder"
+keys 38 4 click:760:315
+after "$mark" '^rename start ' || fail "menu new folder: no 'rename start'"
+in_order "$mark" "menu activate item=new-folder" "menu close reason=activate" "new uri=$nf_uri" \
+  "select uri=$nf_uri" "rename start uri=$nf_uri text=New Folder caret=10 select=0..10"
+logged "$mark" "icon x=704 y=244 size=64 mime=inode/directory icon=$folder_png uri=$nf_uri"
+[[ -d "$tmp/desktop/New Folder" ]] || fail "menu new folder: no folder"
+pixels 693 315 cde0f8 689 315 ffffff
+keys 39 1 escape
+logged "$mark" "rename cancel uri=$nf_uri"
+menu_lines "$mark"
+echo "smoke: menu new folder ok"
+
+keys 40 1 rclick:700:300
+menu_shown "menu new text file"
+keys 41 5 click:760:343
+after "$mark" '^rename start ' || fail "menu new text file: no 'rename start'"
+in_order "$mark" "menu activate item=new-text-file" "menu close reason=activate" "new uri=$nt_uri" \
+  "unselect uri=$nf_uri" "select uri=$nt_uri" "rename start uri=$nt_uri text=New Text File.txt caret=13 select=0..13"
+[[ -f "$tmp/desktop/New Text File.txt" && ! -s "$tmp/desktop/New Text File.txt" ]] ||
+  fail "menu new text file: no empty file"
+keys 42 6 type:notes enter
+after "$mark" '^rename uri=' || fail "menu new text file: no 'rename uri='"
+in_order "$mark" "rename edit text=n.txt caret=1" "rename edit text=notes.txt caret=5" \
+  "rename uri=$nt_uri to=file://$tmp/desktop/notes.txt"
+[[ -f "$tmp/desktop/notes.txt" && ! -e "$tmp/desktop/New Text File.txt" ]] ||
+  fail "menu new text file: no notes.txt"
+mark=$(wc -l <"$tmp/run.log")
+rm -r "$tmp/desktop/New Folder" "$tmp/desktop/notes.txt"
+trash_done "menu new"
+echo "smoke: menu new text file ok"
 ! grep -q '^menu close reason=done$' "$tmp/run.log" || fail "menu: a 'menu close reason=done' line"
 tail -n +$((menu_mark + 1)) "$tmp/run.log" | grep -nE '^(keyboard (enter|leave)|menu (open|close))' |
   sed 's/^/smoke: focus: /'

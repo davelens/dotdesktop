@@ -10,5 +10,6 @@ The layer-shell app in `crates/desktop`.
 - [Drag and drop](drag-and-drop.md): drops onto the desktop, the move-or-copy rule, drags out, Nautilus behaviour.
 - [Outputs](outputs.md): output size changes, output loss, `--output`.
 - [Theme](theme.md): menu colours, selection highlight and font from the active dotshell theme.
+- [Context menu](context-menu.md): icon and desktop items, New Folder and New Text File.
 
-Not documented yet: selection and rubber band (`select.rs`), keyboard (`keys.rs`), rename (`rename.rs`), clipboard and paste, trash, context menu behaviour (`menu.rs`: icon items Open, Cut, Copy, Rename…, Move to Trash; desktop item Paste; its look is in [Theme](theme.md)).
+Not documented yet: selection and rubber band (`select.rs`), keyboard (`keys.rs`), rename (`rename.rs`), clipboard and paste, trash.
