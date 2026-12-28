@@ -10,7 +10,7 @@
 
 - License: MIT (`LICENSE`, `license` in each crate manifest).
 - `packaging/README.md` has the release and repository steps. Arch: `packaging/arch/dotdesktop` (tag tarball) and `packaging/arch/dotdesktop-git` (`master`) install `/usr/bin/dotdesktop` and the optional user unit `contrib/systemd/dotdesktop.service` (bound to `graphical-session.target`). Void: `packaging/void/srcpkgs/dotdesktop/template` (`build_style=cargo`, no service; started by the compositor). Both build from `https://github.com/davelens/dotdesktop`. The code itself has no systemd dependency.
-- A version bump changes `crates/desktop/Cargo.toml`, the release PKGBUILD and the Void template together.
+- Version: one value in the root `Cargo.toml` `[workspace.package]` (both crates inherit it), shown by `dotdesktop --version`. Releases are tags `v<version>` with notes in `CHANGELOG.md` (Keep a Changelog). A version bump changes `Cargo.toml`, `CHANGELOG.md`, the release PKGBUILD and the Void template together.
 
 ## Full check
 

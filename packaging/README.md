@@ -10,7 +10,7 @@ Both distributions install `/usr/bin/dotdesktop`. Arch also installs the systemd
 
 ## 1. Release a version
 
-1. Set the same version in `crates/desktop/Cargo.toml`, `arch/dotdesktop/PKGBUILD` (`pkgver`, `pkgrel=1`) and the Void `template` (`version`, `revision=1`). Run `bin/check`. Commit.
+1. Move the `[Unreleased]` notes in `CHANGELOG.md` under `## [<version>] - <date>`. Set the same version in `Cargo.toml` (`[workspace.package]`), `arch/dotdesktop/PKGBUILD` (`pkgver`, `pkgrel=1`) and the Void `template` (`version`, `revision=1`). Run `bin/check`. Commit.
 2. `git tag -a v0.1.0 -m 'dotdesktop 0.1.0'`, then push `master` and the tag to GitHub (`https://github.com/davelens/dotdesktop`).
 3. Fill the checksums (the placeholders fail on purpose until then):
    - Arch: `cd packaging/arch/dotdesktop && updpkgsums` (`pacman-contrib`).

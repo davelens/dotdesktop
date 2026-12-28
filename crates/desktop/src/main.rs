@@ -59,6 +59,10 @@ use smithay_client_toolkit::{
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--version") {
+        println!("dotdesktop {}", env!("CARGO_PKG_VERSION"));
+        return Ok(ExitCode::SUCCESS);
+    }
     let probe = args.iter().any(|arg| arg == "--probe");
     let desktop = args
         .iter()

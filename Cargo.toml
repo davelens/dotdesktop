@@ -1,3 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/desktop", "crates/fileops"]
+
+# The single source of the version: the release tag is v<version>.
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"

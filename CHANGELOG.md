@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+First release, planned as 0.1.0.
+
+### Added
+
+- Desktop icon layer for Wayland compositors with `zwlr_layer_shell_v1` (tested on Sway 1.12 and niri 26.04).
+- Icons for the desktop folder (`XDG_DESKTOP_DIR`, or `--path <folder>`), with theme icons, file name labels and live updates through inotify.
+- Open files through `mimeapps.list` and folders through `org.freedesktop.FileManager1`.
+- Selection by click, rubber band and keyboard; rename with F2; saved icon positions.
+- Drag and drop with file managers in both directions, drops onto folder icons and moves on the desktop.
+- Copy, cut and paste through the clipboard; Delete moves to the home trash; a context menu.
+- Output changes: re-layout on a new size, a move to another output when an output goes, and `--output <name>`.
+- A clean exit (status 0) when the compositor connection ends; `--version`.
+- Arch (`PKGBUILD`, systemd user unit) and Void (`xbps-src` template) packaging.
