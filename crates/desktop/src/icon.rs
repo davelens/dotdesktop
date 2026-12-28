@@ -106,12 +106,13 @@ impl DesktopIcon {
         parent: &WlSurface,
         entry: fileops::Entry,
         cell: Cell,
+        grid: Grid,
         buffer: &WlBuffer,
         label: Option<(WlBuffer, u32)>,
         uri: String,
         qh: &QueueHandle<State>,
     ) -> DesktopIcon {
-        let (x, y) = cell_position(cell);
+        let (x, y) = grid.position(cell);
         let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), qh);
         subsurface.set_position(x, y);
         surface.attach(Some(buffer), 0, 0);
@@ -146,8 +147,8 @@ impl DesktopIcon {
     }
 
     /// Sync mode: the layer surface's next commit applies it; the label and highlights move along.
-    pub fn move_to(&mut self, cell: Cell) {
-        let (x, y) = cell_position(cell);
+    pub fn move_to(&mut self, cell: Cell, grid: Grid) {
+        let (x, y) = grid.position(cell);
         self.subsurface.set_position(x, y);
         self.cell = cell;
         self.position = (x, y);
@@ -272,25 +273,69 @@ pub fn grid_rows(height: u32) -> u32 {
     (height.saturating_sub(2 * MARGIN as u32) / CELL_H as u32).max(1)
 }
 
-/// Top-left corner of the icon square of a grid cell.
-pub fn cell_position((column, row): Cell) -> (i32, i32) {
-    (
-        MARGIN + column as i32 * CELL_W + ICON_X,
-        MARGIN + row as i32 * CELL_H + ICON_Y,
-    )
+/// The icon grid of an output: the cells that fit between equal left and right margins. Column 0
+/// starts at the left margin and the last column ends at the right margin; the width left over
+/// spreads over the gaps between the columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub columns: u32,
+    pub rows: u32,
+    /// Pixels from the left edge of column 0 to the left edge of the last column.
+    span: i32,
 }
 
-/// The grid cell under a layer-surface position; the row is clamped to the grid.
-pub fn cell_at((x, y): (i32, i32), rows: u32) -> Cell {
-    let column = (x - MARGIN).max(0) / CELL_W;
-    let row = ((y - MARGIN).max(0) / CELL_H).min(rows as i32 - 1);
-    (column as u32, row as u32)
+impl Grid {
+    pub fn new(width: u32, height: u32) -> Grid {
+        let inner = width.saturating_sub(2 * MARGIN as u32) as i32;
+        let columns = (inner / CELL_W).max(1) as u32;
+        Grid {
+            columns,
+            rows: grid_rows(height),
+            span: (inner - CELL_W).max(0),
+        }
+    }
+
+    pub fn contains(&self, (column, row): Cell) -> bool {
+        column < self.columns && row < self.rows
+    }
+
+    /// Left edge of a column, from the left margin; columns right of the last one keep the step.
+    fn left(&self, column: u32) -> i32 {
+        match self.columns {
+            1 => column as i32 * CELL_W,
+            n => (i64::from(column) * i64::from(self.span) / i64::from(n - 1)) as i32,
+        }
+    }
+
+    /// Top-left corner of the icon square of a grid cell.
+    pub fn position(&self, (column, row): Cell) -> (i32, i32) {
+        (
+            MARGIN + self.left(column) + ICON_X,
+            MARGIN + row as i32 * CELL_H + ICON_Y,
+        )
+    }
+
+    /// The grid cell under a layer-surface position, clamped to the grid; a gap between two
+    /// columns belongs to the left one.
+    pub fn cell_at(&self, (x, y): (i32, i32)) -> Cell {
+        let column = match self.columns {
+            1 => 0,
+            n => {
+                let x = i64::from((x - MARGIN).max(0));
+                (x * i64::from(n - 1) / i64::from(self.span)).min(i64::from(n - 1)) as u32
+            }
+        };
+        let row = ((y - MARGIN).max(0) / CELL_H).min(self.rows as i32 - 1);
+        (column, row as u32)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_at, cell_position, grid_rows, icon_rects};
+    use super::{CELL_W, Grid, ICON_X, MARGIN, grid_rows, icon_rects};
     use crate::select::Rect;
+
+    const WIDTHS: [u32; 8] = [100, 200, 1280, 1366, 1916, 1920, 2560, 3840];
 
     #[test]
     fn band_touches_label_only() {
@@ -320,30 +365,62 @@ mod tests {
 
     #[test]
     fn grid_first_column() {
-        assert_eq!(cell_position((0, 0)), (32, 24));
-        assert_eq!(cell_position((0, 1)), (32, 134));
-        assert_eq!(cell_position((0, 2)), (32, 244));
+        let grid = Grid::new(1280, 720);
+        assert_eq!((grid.columns, grid.rows), (13, 6));
+        assert_eq!(grid.position((0, 0)), (32, 24));
+        assert_eq!(grid.position((0, 1)), (32, 134));
+        assert_eq!(grid.position((0, 2)), (32, 244));
         assert_eq!(grid_rows(720), 6);
     }
 
     #[test]
     fn cell_at_grid() {
-        assert_eq!(cell_at((640, 360), 6), (6, 3));
-        assert_eq!(cell_at((640, 386), 6), (6, 3));
-        assert_eq!(cell_at((0, 0), 6), (0, 0));
-        assert_eq!(cell_at((-5, -5), 6), (0, 0));
-        assert_eq!(cell_at((15, 15), 6), (0, 0));
-        assert_eq!(cell_at((16, 16), 6), (0, 0));
-        assert_eq!(cell_at((112, 126), 6), (1, 1));
-        assert_eq!(cell_at((40, 5000), 6), (0, 5));
-        for c in (0..3).flat_map(|column| (0..6).map(move |row| (column, row))) {
-            assert_eq!(cell_at(cell_position(c), 6), c);
+        let grid = Grid::new(1280, 720);
+        assert_eq!(grid.cell_at((640, 360)), (6, 3));
+        assert_eq!(grid.cell_at((640, 386)), (6, 3));
+        assert_eq!(grid.cell_at((0, 0)), (0, 0));
+        assert_eq!(grid.cell_at((-5, -5)), (0, 0));
+        assert_eq!(grid.cell_at((15, 15)), (0, 0));
+        assert_eq!(grid.cell_at((16, 16)), (0, 0));
+        assert_eq!(grid.cell_at((112, 126)), (1, 1));
+        assert_eq!(grid.cell_at((40, 5000)), (0, 5));
+    }
+
+    #[test]
+    fn cell_at_clamps_to_last_column() {
+        let grid = Grid::new(1920, 1080);
+        assert_eq!(grid.cell_at((1919, 30)), (18, 0));
+        assert_eq!(grid.cell_at((5000, 30)), (18, 0));
+        assert_eq!(Grid::new(100, 720).cell_at((90, 30)), (0, 0));
+    }
+
+    #[test]
+    fn cell_at_round_trip() {
+        for width in WIDTHS {
+            let grid = Grid::new(width, 720);
+            for cell in (0..grid.columns).flat_map(|c| (0..grid.rows).map(move |r| (c, r))) {
+                assert_eq!(grid.cell_at(grid.position(cell)), cell, "{width} {cell:?}");
+            }
         }
     }
 
     #[test]
+    fn grid_margins_are_equal() {
+        for width in WIDTHS.into_iter().filter(|w| *w >= 2 * 96 + 32) {
+            let grid = Grid::new(width, 720);
+            let (x, _) = grid.position((grid.columns - 1, 0));
+            assert_eq!(width as i32 - (x - ICON_X + CELL_W), MARGIN, "{width}");
+        }
+        let grid = Grid::new(1920, 1080);
+        assert_eq!((grid.columns, grid.rows), (19, 9));
+        assert_eq!(grid.position((1, 0)), (131, 24));
+        assert_eq!(grid.position((2, 0)), (231, 24));
+        assert_eq!(grid.position((18, 0)), (1824, 24));
+    }
+
+    #[test]
     fn grid_wraps_to_next_column() {
-        assert_eq!(cell_position((1, 0)), (128, 24));
+        assert_eq!(Grid::new(1280, 720).position((1, 0)), (128, 24));
     }
 
     #[test]

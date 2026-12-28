@@ -567,8 +567,8 @@ impl State {
         // `saved` stays the file content, so `save_positions` still writes the dropped cells.
         let mut wish = self.saved.clone();
         wish.extend(std::mem::take(&mut self.dropped));
-        let mut cells =
-            positions::place(&new, &wish, &taken, icon::grid_rows(self.height)).into_iter();
+        let grid = self.grid();
+        let mut cells = positions::place(&new, &wish, &taken, grid.columns, grid.rows).into_iter();
         let surface = self.layer.wl_surface();
         for entry in entries {
             if let Some(icon) = kept.remove(&entry) {
@@ -576,7 +576,7 @@ impl State {
                 continue;
             }
             let cell = cells.next().expect("one placed cell per new entry");
-            let (x, y) = icon::cell_position(cell);
+            let (x, y) = grid.position(cell);
             let mime = self.mime_db.mime_type(&entry.name, entry.kind);
             let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
                 let path = self
@@ -625,6 +625,7 @@ impl State {
                 surface,
                 entry,
                 cell,
+                grid,
                 buffer,
                 label,
                 uri,
@@ -641,16 +642,27 @@ impl State {
         self.save_positions();
     }
 
-    /// Moves the icons below the last grid row to the first free cells, then saves the cells.
+    /// The icon grid of the last configure's size.
+    fn grid(&self) -> icon::Grid {
+        icon::Grid::new(self.width, self.height)
+    }
+
+    /// Moves the icons outside the grid to the first free cells and the others to their cells'
+    /// new positions (the column gaps follow the width), then saves the cells.
     fn relayout(&mut self) {
-        let rows = icon::grid_rows(self.height);
-        let (inside, outside): (Vec<_>, Vec<_>) =
-            self.icons.iter_mut().partition(|icon| icon.cell.1 < rows);
+        let grid = self.grid();
+        let (inside, outside): (Vec<_>, Vec<_>) = self
+            .icons
+            .iter_mut()
+            .partition(|icon| grid.contains(icon.cell));
         let taken: HashSet<positions::Cell> = inside.iter().map(|icon| icon.cell).collect();
         let names: Vec<&str> = outside.iter().map(|i| i.entry.name.as_str()).collect();
-        let cells = positions::place(&names, &HashMap::new(), &taken, rows);
+        let cells = positions::place(&names, &HashMap::new(), &taken, grid.columns, grid.rows);
+        for icon in inside {
+            icon.move_to(icon.cell, grid);
+        }
         for (icon, cell) in outside.into_iter().zip(cells) {
-            icon.move_to(cell);
+            icon.move_to(cell, grid);
             let (x, y) = icon.position;
             println!("move uri={} x={x} y={y}", icon.uri);
         }

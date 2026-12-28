@@ -203,7 +203,7 @@ Follow-ups (from the [M0c Outcome](desktop-m0c-goal.md#outcome)):
 Follow-ups (from the [M5a Outcome](desktop-m5a-goal.md#outcome)):
 
 - No move back on a grow: icons moved by a smaller output keep their new cells (and the positions file keeps them) when the output grows again. Keep the pre-shrink cells apart from the file when a temporary smaller output matters.
-- No column limit for a narrower output: icons in columns right of the new width stay off-screen (the grid has no last column).
+- Done after the plan (2026-12-28, `icon::Grid`): the grid now has a last column with equal left and right margins, and icons outside it move. Earlier note: No column limit for a narrower output: icons in columns right of the new width stay off-screen (the grid has no last column).
 - The re-layout is not unit-tested apart: it is `positions::place` with an empty saved map (covered by `place_fills_first_free` and `place_skips_bad_saved`); the smoke Outputs block tests the Wayland side.
 
 Follow-ups (from the [M5b Outcome](desktop-m5b-goal.md#outcome)):

@@ -16,12 +16,12 @@ use smithay_client_toolkit::reexports::client::{
 };
 use smithay_client_toolkit::shell::WaylandSurface;
 
-use crate::{State, icon, positions};
+use crate::{State, positions};
 
 impl State {
     /// The folder icon whose grid cell is under `pos` and whose URI is not in `skip`.
     fn drop_folder(&self, pos: (i32, i32), skip: &[String]) -> Option<usize> {
-        let cell = icon::cell_at(pos, icon::grid_rows(self.height));
+        let cell = self.grid().cell_at(pos);
         self.icons.iter().position(|icon| {
             icon.cell == cell
                 && icon.entry.kind == fileops::Kind::Folder
@@ -60,7 +60,7 @@ impl State {
     /// The watch makes the icons; `dropped` gives their cells to the next `sync`. A drop on a
     /// folder icon takes no cell: the desktop folder does not change.
     pub fn drop_files(&mut self, uris: &[String], action: DndAction, pos: (i32, i32), own: bool) {
-        let rows = icon::grid_rows(self.height);
+        let grid = self.grid();
         let skip: &[String] = match own {
             true => {
                 println!("drop own uris={}", uris.len());
@@ -77,7 +77,7 @@ impl State {
             None => self.desktop.clone(),
         };
         let taken: HashSet<positions::Cell> = self.icons.iter().map(|icon| icon.cell).collect();
-        let mut free = positions::cells_from(icon::cell_at(pos, rows), rows)
+        let mut free = positions::cells_from(grid.cell_at(pos), grid.columns, grid.rows)
             .filter(|cell| !taken.contains(cell));
         let moving = action.contains(DndAction::Move);
         for uri in uris {
@@ -88,7 +88,9 @@ impl State {
                 continue;
             }
             let name = target.file_name().unwrap_or_default().to_string_lossy();
-            let cell = free.next().expect("the grid has no last column");
+            let cell = free
+                .next()
+                .expect("cells continue right of the last column");
             self.dropped.insert(name.into_owned(), cell);
         }
     }
@@ -160,14 +162,14 @@ fn transfer_one(prefix: &str, uri: &str, dest: &Path, moving: bool) -> Option<Pa
 impl State {
     /// No file operation: the icons of `uris` take the free cells from the one under `pos`.
     fn move_icons(&mut self, uris: &[String], pos: (i32, i32)) {
-        let rows = icon::grid_rows(self.height);
+        let grid = self.grid();
         let icons: Vec<(positions::Cell, bool)> = (self.icons.iter())
             .map(|icon| (icon.cell, uris.contains(&icon.uri)))
             .collect();
-        let cells = positions::move_cells(&icons, icon::cell_at(pos, rows), rows);
+        let cells = positions::move_cells(&icons, grid.cell_at(pos), grid.columns, grid.rows);
         for (icon, cell) in self.icons.iter_mut().zip(cells) {
             if icon.cell != cell {
-                icon.move_to(cell);
+                icon.move_to(cell, grid);
                 let (x, y) = icon.position;
                 println!("move uri={} x={x} y={y}", icon.uri);
             }
