@@ -24,7 +24,7 @@ use std::io::{ErrorKind, Read, Write};
 use rustix::fs::{OFlags, fcntl_setfl};
 
 use calloop::{LoopHandle, PostAction};
-use fileops::{Intent, Registry, Transfer};
+use fileops::{GnomeCopiedFiles, Intent, Registry, Transfer, TransferFormat};
 use smithay_client_toolkit::{
     data_device_manager::{
         DataDeviceManagerState, ReadPipe, WritePipe,
@@ -505,10 +505,27 @@ impl State {
         });
     }
 
-    /// Ctrl+V or the menu's Paste: reads the selection of `seat` in the first known clipboard
-    /// format and pastes its entries into the desktop folder; after a cut paste it clears the
-    /// selection with `serial`.
-    pub fn paste(&mut self, seat: &WlSeat, serial: u32) {
+    /// What a paste on `seat` would read; `None` without a data device, a selection or a
+    /// pasteable format (the menu then has no Paste).
+    pub fn paste_offer(&self, seat: &WlSeat) -> Option<PasteSource> {
+        let dnd = self.dnd.as_ref()?;
+        let offer = dnd.device(seat)?.data().selection_offer()?;
+        paste_source(
+            &dnd.clipboard_formats,
+            &offer.with_mime_types(<[String]>::to_vec),
+        )
+    }
+
+    /// Ctrl+V or the menu's Paste: reads the selection of `seat` (`paste_source`). Files go into
+    /// the desktop folder, and after a cut paste the selection is cleared with `serial`; an image
+    /// becomes a new file `image.<ext>` near `at` (the menu's position), ready to rename.
+    pub fn paste(
+        &mut self,
+        seat: &WlSeat,
+        serial: u32,
+        at: Option<(i32, i32)>,
+        qh: &QueueHandle<State>,
+    ) {
         let dnd = self.dnd();
         let Some(device) = dnd.device(seat) else {
             eprintln!("paste error no data device");
@@ -519,9 +536,23 @@ impl State {
             return;
         };
         let mimes = offer.with_mime_types(<[String]>::to_vec);
-        let Some(&mime) = dnd.clipboard_formats.known(&mimes).first() else {
-            println!("paste reject mimes={}", mimes.join(","));
-            return;
+        let mime = match paste_source(&dnd.clipboard_formats, &mimes) {
+            Some(PasteSource::Files(mime)) => mime,
+            Some(PasteSource::Image { mime, ext }) => {
+                println!("paste mime={mime}");
+                let pipe = match offer.receive(mime.into()) {
+                    Ok(pipe) => pipe,
+                    Err(e) => return eprintln!("paste error {e}"),
+                };
+                let qh = qh.clone();
+                dnd.read_all(pipe, "paste", move |state, bytes| {
+                    if let Some(bytes) = bytes {
+                        state.paste_image(&bytes, mime, ext, at, &qh);
+                    }
+                });
+                return;
+            }
+            None => return println!("paste reject mimes={}", mimes.join(",")),
         };
         println!("paste mime={mime}");
         let pipe = match offer.receive(mime.into()) {
@@ -547,6 +578,50 @@ impl State {
                 println!("paste clear");
             }
         });
+    }
+}
+
+/// What a paste reads from a selection offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteSource {
+    /// Entries in a clipboard file format (`Registry::clipboard`).
+    Files(&'static str),
+    /// An image, saved as a new file with this extension.
+    Image {
+        mime: &'static str,
+        ext: &'static str,
+    },
+}
+
+/// Image MIME types a paste saves, in order of preference (lossless PNG first), with their file
+/// extensions.
+const PASTE_IMAGES: [(&str, &str); 8] = [
+    ("image/png", "png"),
+    ("image/webp", "webp"),
+    ("image/jpeg", "jpg"),
+    ("image/gif", "gif"),
+    ("image/avif", "avif"),
+    ("image/bmp", "bmp"),
+    ("image/tiff", "tiff"),
+    ("image/svg+xml", "svg"),
+];
+
+/// Files copied in a file manager (`x-special/gnome-copied-files`) win; else an image (a
+/// browser's or a screenshot tool's copy, which may also offer a URI list of its web address);
+/// else the first known file format.
+pub fn paste_source(formats: &Registry, offered: &[String]) -> Option<PasteSource> {
+    let known = formats.known(offered);
+    let gnome = GnomeCopiedFiles.mime();
+    if known.contains(&gnome) {
+        return Some(PasteSource::Files(gnome));
+    }
+    let image = PASTE_IMAGES
+        .iter()
+        .find(|(mime, _)| offered.iter().any(|o| o == mime));
+    match (image, known.first()) {
+        (Some(&(mime, ext)), _) => Some(PasteSource::Image { mime, ext }),
+        (None, Some(&mime)) => Some(PasteSource::Files(mime)),
+        (None, None) => None,
     }
 }
 
@@ -1170,5 +1245,47 @@ mod tests {
     #[test]
     fn actions_none() {
         assert_eq!(actions(DndAction::empty()), "none");
+    }
+
+    #[test]
+    fn paste_source_files_image_or_none() {
+        let known = Registry::clipboard();
+        let offer = |mimes: &[&str]| mimes.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        let gnome = "x-special/gnome-copied-files";
+        // Files copied in a file manager.
+        assert_eq!(
+            paste_source(&known, &offer(&[gnome, "text/uri-list"])),
+            Some(PasteSource::Files(gnome))
+        );
+        assert_eq!(
+            paste_source(&known, &offer(&["text/uri-list"])),
+            Some(PasteSource::Files("text/uri-list"))
+        );
+        // An image copied in a browser or a screenshot tool: PNG first.
+        let browser = offer(&["text/html", "image/jpeg", "image/png", "text/uri-list"]);
+        assert_eq!(
+            paste_source(&known, &browser),
+            Some(PasteSource::Image {
+                mime: "image/png",
+                ext: "png"
+            })
+        );
+        assert_eq!(
+            paste_source(&known, &offer(&["image/jpeg"])),
+            Some(PasteSource::Image {
+                mime: "image/jpeg",
+                ext: "jpg"
+            })
+        );
+        // The GNOME file format wins over an image a file manager may add.
+        assert_eq!(
+            paste_source(&known, &offer(&[gnome, "image/png"])),
+            Some(PasteSource::Files(gnome))
+        );
+        assert_eq!(
+            paste_source(&known, &offer(&["text/plain", "image/x-unknown"])),
+            None
+        );
+        assert_eq!(paste_source(&known, &[]), None);
     }
 }

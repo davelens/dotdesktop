@@ -46,21 +46,27 @@ pub enum Kind {
     Desktop,
 }
 
-/// Labels and order of the Nautilus 51.2 `selection-menu` and `background-menu`, mnemonics removed.
-pub fn items(kind: Kind) -> &'static [(KeyAction, &'static str)] {
+/// Labels and order of the Nautilus 51.2 `selection-menu` and `background-menu`, mnemonics
+/// removed; Paste only when the clipboard holds something pasteable (`paste`).
+pub fn items(kind: Kind, paste: bool) -> Vec<(KeyAction, &'static str)> {
     match kind {
-        Kind::Icon => &[
+        Kind::Icon => vec![
             (KeyAction::Open, "Open"),
             (KeyAction::Cut, "Cut"),
             (KeyAction::Copy, "Copy"),
             (KeyAction::Rename, "Rename…"),
             (KeyAction::Trash, "Move to Trash"),
         ],
-        Kind::Desktop => &[
-            (KeyAction::NewFolder, "New Folder"),
-            (KeyAction::NewTextFile, "New Text File"),
-            (KeyAction::Paste, "Paste"),
-        ],
+        Kind::Desktop => {
+            let mut items = vec![
+                (KeyAction::NewFolder, "New Folder"),
+                (KeyAction::NewTextFile, "New Text File"),
+            ];
+            if paste {
+                items.push((KeyAction::Paste, "Paste"));
+            }
+            items
+        }
     }
 }
 
@@ -84,7 +90,7 @@ pub fn right_press_changes(selected: &[bool], hit: Option<usize>) -> Vec<(usize,
 
 pub struct Menu {
     popup: Popup,
-    kind: Kind,
+    items: Vec<(KeyAction, &'static str)>,
     buffer: WlBuffer,
     /// Shows the menu buffer (drawn at the output scale) at its logical size; `None` without
     /// `wp_viewporter`.
@@ -98,17 +104,17 @@ pub struct Menu {
     hovered: Option<usize>,
 }
 
-/// The menu of `kind` with the `hovered` row, drawn at `scale`.
+/// The menu of `items` with the `hovered` row, drawn at `scale`.
 fn menu_buffer(
     shm: &Shm,
-    kind: Kind,
+    items: &[(KeyAction, &str)],
     theme: &Theme,
     font: Option<&[u8]>,
     hovered: Option<usize>,
     scale: u32,
     qh: &QueueHandle<State>,
 ) -> Result<WlBuffer, Box<dyn Error>> {
-    let labels: Vec<&str> = items(kind).iter().map(|(_, label)| *label).collect();
+    let labels: Vec<&str> = items.iter().map(|(_, label)| *label).collect();
     let font = font.and_then(|data| FontRef::try_from_slice(data).ok());
     let pixels = label::render_menu(font.as_ref(), &labels, scale, theme, hovered);
     let h = 2 + ITEM_H as u32 * labels.len() as u32;
@@ -151,10 +157,12 @@ impl State {
         if font.is_none() {
             eprintln!("warning: menu: no font");
         }
-        let h = 2 + ITEM_H * items(kind).len() as i32;
+        let paste = pointer_seat(pointer).and_then(|seat| self.paste_offer(seat));
+        let items = items(kind, paste.is_some());
+        let h = 2 + ITEM_H * items.len() as i32;
         let buffer = menu_buffer(
             &self.shm,
-            kind,
+            &items,
             &theme,
             font.as_deref(),
             None,
@@ -180,7 +188,7 @@ impl State {
             viewport.set_destination(WIDTH, h);
             viewport
         });
-        let names: Vec<&str> = items(kind).iter().map(|(a, _)| a.name()).collect();
+        let names: Vec<&str> = items.iter().map(|(a, _)| a.name()).collect();
         let kind_name = match kind {
             Kind::Icon => "icon",
             Kind::Desktop => "desktop",
@@ -191,7 +199,7 @@ impl State {
         );
         self.menu = Some(Menu {
             popup,
-            kind,
+            items,
             buffer,
             viewport,
             at: (x, y),
@@ -259,9 +267,9 @@ impl State {
             }
             return false;
         }
-        let (kind, at) = (menu.kind, menu.at);
+        let at = menu.at;
         let (x, y) = event.position;
-        let row = row_at(x, y, items(kind).len());
+        let row = row_at(x, y, menu.items.len());
         match event.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 self.menu_hover(row, qh)
@@ -275,12 +283,17 @@ impl State {
                 let Some(row) = row else {
                     return true;
                 };
-                let action = items(kind)[row].0;
+                let action = menu.items[row].0;
                 println!("menu activate item={}", action.name());
                 self.menu_close("activate");
                 match action {
                     KeyAction::NewFolder | KeyAction::NewTextFile => {
                         self.new_entry(action, Some(at), qh)
+                    }
+                    KeyAction::Paste => {
+                        if let Some(seat) = pointer_seat(pointer).cloned() {
+                            self.paste(&seat, serial, Some(at), qh);
+                        }
                     }
                     _ => {
                         if let Some(seat) = pointer_seat(pointer).cloned() {
@@ -300,12 +313,12 @@ impl State {
             return;
         };
         menu.hovered = row;
-        let name = row.map_or("none", |r| items(menu.kind)[r].0.name());
+        let name = row.map_or("none", |r| menu.items[r].0.name());
         println!("menu hover item={name}");
         let menu = self.menu.as_ref().expect("checked above");
         let buffer = menu_buffer(
             &self.shm,
-            menu.kind,
+            &menu.items,
             &menu.theme,
             menu.font.as_deref(),
             row,
@@ -392,7 +405,7 @@ mod tests {
     #[test]
     fn menu_items() {
         assert_eq!(
-            items(Kind::Icon),
+            items(Kind::Icon, true),
             [
                 (KeyAction::Open, "Open"),
                 (KeyAction::Cut, "Cut"),
@@ -402,11 +415,19 @@ mod tests {
             ]
         );
         assert_eq!(
-            items(Kind::Desktop),
+            items(Kind::Desktop, true),
             [
                 (KeyAction::NewFolder, "New Folder"),
                 (KeyAction::NewTextFile, "New Text File"),
                 (KeyAction::Paste, "Paste")
+            ]
+        );
+        // Nothing pasteable on the clipboard: no Paste.
+        assert_eq!(
+            items(Kind::Desktop, false),
+            [
+                (KeyAction::NewFolder, "New Folder"),
+                (KeyAction::NewTextFile, "New Text File")
             ]
         );
     }

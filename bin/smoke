@@ -1718,6 +1718,40 @@ rm "$tmp/desktop/m1.txt"
 trash_done "menu paste"
 echo "smoke: menu paste ok"
 
+# The clipboard is empty after the cut paste: the desktop menu has no Paste.
+keys 37a 1 rclick:700:300
+menu_shown "menu no paste"
+in_order "$mark" "menu open kind=desktop x=700 y=300 items=new-folder,new-text-file" \
+  "menu configure x=700 y=300 w=160 h=58"
+keys 37b 1 escape
+after "$mark" '^menu close reason=escape$' || fail "menu no paste: no 'menu close reason=escape'"
+menu_lines "$mark"
+echo "smoke: menu no paste ok"
+
+# An image on the clipboard (a browser's copy: no file format): Paste writes it to a new file
+# image.png at the free cell nearest the right press, selected, with 'image' selected for a rename.
+img_uri="file://$tmp/desktop/image.png"
+clip_set image image/png PNGDATA
+keys 37c 1 rclick:700:300
+menu_shown "menu paste image"
+logged "$mark" "menu open kind=desktop x=700 y=300 items=new-folder,new-text-file,paste"
+keys 37d 2 click:760:371
+after "$mark" '^rename start ' || fail "menu paste image: no 'rename start'"
+in_order "$mark" "menu activate item=paste" "paste mime=image/png" \
+  "paste image mime=image/png bytes=7 to=$img_uri" "select uri=$img_uri" \
+  "rename start uri=$img_uri text=image.png caret=5 select=0..5"
+# The fixture MIME data has no PNG glob.
+logged "$mark" "icon x=704 y=244 size=64 mime=application/octet-stream icon=none uri=$img_uri"
+[[ $(cat "$tmp/desktop/image.png") == PNGDATA ]] || fail "menu paste image: file differs"
+keys 37e 1 escape
+logged "$mark" "rename cancel uri=$img_uri"
+clip_wait image
+paste_lines "$mark"
+mark=$(wc -l <"$tmp/run.log")
+rm "$tmp/desktop/image.png"
+trash_done "menu paste image"
+echo "smoke: menu paste image ok"
+
 # New Folder and New Text File: made in the desktop folder at the free cell nearest the right
 # press, selected, with their rename started and the name before the extension selected (the
 # accent at 25 % over white under it, left of it the white pad). Escape keeps the folder name;

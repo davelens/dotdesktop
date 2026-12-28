@@ -1,8 +1,9 @@
-//! New entries in a folder under a free name: `New Folder`, `New Folder 2`, …
+//! New entries in a folder under a free name: `New Folder`, `New Folder 2`, …; never over an
+//! existing name.
 
 use std::{
     fs::{self, OpenOptions},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
@@ -14,12 +15,17 @@ pub fn create_folder(dir: &Path) -> io::Result<PathBuf> {
 /// Makes an empty file `New Text File.txt` (or `New Text File <n>.txt`) in `dir`; the extension
 /// gives it the `text/plain` MIME type.
 pub fn create_text_file(dir: &Path) -> io::Result<PathBuf> {
-    create(dir, "New Text File", ".txt", |path| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map(drop)
+    create_file(dir, "New Text File", "txt", &[])
+}
+
+/// Writes `contents` to a new file `<stem>.<ext>` (or `<stem> <n>.<ext>`) in `dir`; a failed
+/// write removes the partial file.
+pub fn create_file(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Result<PathBuf> {
+    create(dir, stem, &format!(".{ext}"), |path| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        file.write_all(contents).inspect_err(|_| {
+            let _ = fs::remove_file(path);
+        })
     })
 }
 
@@ -49,7 +55,7 @@ fn create(
 mod tests {
     use std::fs;
 
-    use super::{create_folder, create_text_file};
+    use super::{create_file, create_folder, create_text_file};
     use crate::test_util::TempDir;
 
     #[test]
@@ -71,6 +77,24 @@ mod tests {
         assert_eq!(path, tmp.0.join("New Text File 2.txt"));
         assert_eq!(fs::read(&path).unwrap(), b"");
         assert_eq!(fs::read(tmp.0.join("New Text File.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn file_with_contents_numbered() {
+        let tmp = TempDir::new("create_file");
+        let a = create_file(&tmp.0, "Pasted Image", "png", b"one").unwrap();
+        let b = create_file(&tmp.0, "Pasted Image", "png", b"two").unwrap();
+        assert_eq!(
+            (a.clone(), b.clone()),
+            (
+                tmp.0.join("Pasted Image.png"),
+                tmp.0.join("Pasted Image 2.png")
+            )
+        );
+        assert_eq!(
+            (fs::read(a).unwrap(), fs::read(b).unwrap()),
+            (b"one".to_vec(), b"two".to_vec())
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ pub mod xdg;
 
 pub use apps::{App, default_app};
 pub use copy::{copy_into, move_into, same_filesystem};
-pub use create::{create_folder, create_text_file};
+pub use create::{create_file, create_folder, create_text_file};
 pub use desktop::{Entry, Kind, desktop_dir, list, parse_user_dirs};
 pub use icons::IconTheme;
 pub use mime::MimeDb;

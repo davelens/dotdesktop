@@ -3,7 +3,8 @@
 //! take the free cells from the one under the drop. The folder under an accepted drag is
 //! highlighted. An own drag dropped on the desktop moves the dragged icons to the free cells from
 //! the one under the drop; a dragged folder is no drop target for its own drag. Pasted entries
-//! (Ctrl+V) go into the desktop folder and take the first free cells. Delete moves the selected
+//! (Ctrl+V) go into the desktop folder and take the first free cells; a pasted image becomes a new
+//! file there. Delete moves the selected
 //! entries to the home trash.
 
 use std::collections::HashSet;
@@ -109,6 +110,33 @@ impl State {
         println!("paste intent={intent} uris={}", transfer.uris.len());
         for uri in &transfer.uris {
             transfer_one("paste", uri, &self.desktop, moving);
+        }
+    }
+
+    /// A pasted image: a new file `image.<ext>` (numbered when taken) in the desktop folder,
+    /// shown as a new entry (`show_new`): near `at`, selected, its rename started with `image`
+    /// selected.
+    pub fn paste_image(
+        &mut self,
+        bytes: &[u8],
+        mime: &str,
+        ext: &str,
+        at: Option<(i32, i32)>,
+        qh: &QueueHandle<State>,
+    ) {
+        if bytes.is_empty() {
+            return eprintln!("warning: paste {mime}: no data");
+        }
+        match fileops::create_file(&self.desktop, "image", ext, bytes) {
+            Ok(path) => {
+                println!(
+                    "paste image mime={mime} bytes={} to={}",
+                    bytes.len(),
+                    fileops::file_uri(&path)
+                );
+                self.show_new(&path, at, qh);
+            }
+            Err(e) => eprintln!("warning: paste {mime}: {e}"),
         }
     }
 

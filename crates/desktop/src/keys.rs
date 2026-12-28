@@ -109,7 +109,7 @@ impl State {
             KeyAction::Rename => return self.rename_start(false, qh),
             KeyAction::Copy => return self.clipboard_set(Intent::Copy, seat, serial, qh),
             KeyAction::Cut => return self.clipboard_set(Intent::Cut, seat, serial, qh),
-            KeyAction::Paste => return self.paste(seat, serial),
+            KeyAction::Paste => return self.paste(seat, serial, None, qh),
             KeyAction::Trash => return self.trash_selected(),
             KeyAction::NewFolder | KeyAction::NewTextFile => {
                 return self.new_entry(action, None, qh);

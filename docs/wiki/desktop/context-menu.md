@@ -11,7 +11,7 @@ A right press opens a menu with the actions for the icons under it, or for the e
 | Menu | Items (in order) | Log names |
 |---|---|---|
 | Icon (`Kind::Icon`) | Open, Cut, Copy, Rename…, Move to Trash | `open,cut,copy,rename,trash` |
-| Empty desktop (`Kind::Desktop`) | New Folder, New Text File, Paste | `new-folder,new-text-file,paste` |
+| Empty desktop (`Kind::Desktop`) | New Folder, New Text File, Paste (only when the clipboard holds files or an image) | `new-folder,new-text-file[,paste]` |
 
 An item runs the same `KeyAction` as its key (Enter, Ctrl+X, Ctrl+C, F2, Delete, Ctrl+V); New Folder and New Text File have no key.
 
@@ -21,9 +21,22 @@ An item runs the same `KeyAction` as its key (Enter, Ctrl+X, Ctrl+C, F2, Delete,
 2. The menu is an `xdg_popup` of the layer surface at the press position, `menu::WIDTH` (160) × `2 + 28 × items` logical pixels.
 3. A left release on a row runs its action (`menu activate item=<name>`, `menu close reason=activate`). Escape, a press outside or the compositor's `popup_done` closes it (`reason=escape|press|done`).
 
+## Paste
+
+At each open the desktop menu asks `State::paste_offer` for the seat's clipboard; without a pasteable offer it has no Paste row (and is one row shorter). `paste_source` (`dnd.rs`) chooses what Paste (and Ctrl+V) reads:
+
+| Offer | Paste |
+|---|---|
+| `x-special/gnome-copied-files` (a file manager's copy or cut) | The files, copied or moved into the desktop folder |
+| An image: `image/png`, `webp`, `jpeg`, `gif`, `avif`, `bmp`, `tiff`, `svg+xml` (in that order of preference) | A new file `image.<ext>` (numbered when taken: `image 2.png`) with the image data, `State::paste_image` with `fileops::create_file`; logs `paste image mime= bytes= to=`. It is shown like a new entry (`State::show_new`): in the free cell nearest the right press (Ctrl+V: the first free cell), selected, its rename started with `image` selected |
+| `text/uri-list` | The files |
+| Nothing of these (for example only `text/plain`) | No Paste row; Ctrl+V logs `paste reject mimes=…` |
+
+An image wins over `text/uri-list` because browsers offer their web address next to a copied image. The image data is saved as offered, not checked or converted. Empty data writes nothing (`warning: paste <mime>: no data`). Pasted files take the first free cells (the watch).
+
 ## New Folder and New Text File
 
-`State::new_entry` (`rename.rs`), with `fileops::create_folder` and `fileops::create_text_file` (`crates/fileops/src/create.rs`):
+`State::new_entry` (`rename.rs`), with `fileops::create_folder` and `fileops::create_text_file` (`crates/fileops/src/create.rs`); steps 2 and 3 are `State::show_new`, which a pasted image also uses:
 
 1. Makes an empty folder `New Folder` or an empty file `New Text File.txt` in the desktop folder. A present name takes the next number: `New Folder 2`, `New Text File 2.txt`. The create fails on a present name (`create_dir`, `create_new`), so nothing is replaced. Logs `new uri=<uri>`.
 2. The entry gets the free cell nearest the right press (as a drop does) and shows at once, without waiting for the watch.

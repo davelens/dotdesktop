@@ -3,7 +3,7 @@
 //! cancels. A new entry starts with its name before the extension selected. Plain keyboard input:
 //! no IME, no selection by keys or pointer, chars not grapheme clusters.
 
-use std::{collections::HashSet, fs};
+use std::{collections::HashSet, fs, path::Path};
 
 use ab_glyph::FontRef;
 use smithay_client_toolkit::{
@@ -172,6 +172,13 @@ impl State {
             Err(e) => return eprintln!("warning: {}: {e}", action.name()),
         };
         println!("new uri={}", fileops::file_uri(&path));
+        self.show_new(&path, at, qh);
+    }
+
+    /// A new entry at `path` in the desktop folder (made by the desktop): the free cell nearest
+    /// `at` (else the first free cell), shown at once, selected, its rename started with the name
+    /// before the extension selected.
+    pub fn show_new(&mut self, path: &Path, at: Option<(i32, i32)>, qh: &QueueHandle<State>) {
         if let (Some(at), Some(name)) = (at, path.file_name()) {
             let grid = self.grid();
             let taken: HashSet<positions::Cell> = self.icons.iter().map(|icon| icon.cell).collect();
