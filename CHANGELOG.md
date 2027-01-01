@@ -13,6 +13,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- The theme comes from the Rust dotshell (`~/.local/share/dotshell-rs`, `/usr/share/dotshell/themes`) instead of its Quickshell predecessor.
 - The desktop menu has Paste only when the clipboard holds files or an image.
 - Moving several desktop icons keeps their arrangement: the dragged icon goes under the pointer and the others keep their places relative to it. When one would leave the grid, nothing moves. Before, the icons were stacked into the free cells from the drop.
 
