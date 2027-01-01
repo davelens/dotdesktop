@@ -17,7 +17,7 @@ Source repository for packages: `https://github.com/davelens/dotdesktop` (a mirr
 - Rust package guidelines: `cargo fetch --locked`, `cargo build --frozen --release -p dotdesktop`, `cargo test --frozen --workspace`.
 - `build()` sets `CARGO_PROFILE_RELEASE_STRIP=false`: Cargo strips debug info from release builds (also with makepkg's `-C debuginfo=2`), and makepkg must split it into the `-debug` package itself.
 - Installs `/usr/bin/dotdesktop`, `/usr/lib/systemd/user/dotdesktop.service` and the license.
-- Checksums are placeholders until the tag is on GitHub; they fail on purpose (`updpkgsums`).
+- The checksum is that of the tag tarball on GitHub; a new version needs `updpkgsums`.
 
 ## systemd user unit
 

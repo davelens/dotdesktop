@@ -12,7 +12,7 @@ maintainer="Dave Lens <davelens@users.noreply.github.com>"
 license="MIT"
 homepage="https://github.com/davelens/dotdesktop"
 distfiles="${homepage}/archive/refs/tags/v${version}.tar.gz"
-checksum=PLACEHOLDER-run-xgensum-after-tagging
+checksum=8621d390675fe866cd618fffe435e150a869e92fb9faf12bd23e4418e1cc4bda
 
 post_install() {
 	vlicense LICENSE

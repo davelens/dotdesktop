@@ -10,8 +10,8 @@ depends=('gcc-libs' 'glibc' 'libxkbcommon' 'fontconfig' 'shared-mime-info')
 makedepends=('cargo')
 optdepends=('adwaita-icon-theme: file type icons (placeholders without it)')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Fails until the tag is on GitHub; then run updpkgsums.
-sha256sums=('PLACEHOLDER-run-updpkgsums-after-tagging')
+# A new version needs updpkgsums after its tag is on GitHub.
+sha256sums=('8621d390675fe866cd618fffe435e150a869e92fb9faf12bd23e4418e1cc4bda')
 
 prepare() {
   cd "$pkgname-$pkgver"
