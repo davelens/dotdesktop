@@ -25,4 +25,4 @@ Source repository for packages: `https://github.com/davelens/dotdesktop` (a mirr
 
 ## Void
 
-`build_style=cargo` with `make_install_args="--path crates/desktop"` (the default `--path .` fails in a workspace), `makedepends=libxkbcommon-devel`, `vlicense LICENSE`. No service: start it from the compositor (Sway `exec dotdesktop`, niri `spawn-at-startup "dotdesktop"`). Checksum: `xgensum -i` after tagging.
+`build_style=cargo` with `make_install_args="--path crates/desktop"` (the default `--path .` fails in a workspace), `makedepends=libxkbcommon-devel`, `vlicense LICENSE`. No service in the package: dotsys has a turnstile user service, or start it from the compositor (Sway `exec dotdesktop`, niri `spawn-at-startup "dotdesktop"`). Checksum: `xgensum -i` after tagging.

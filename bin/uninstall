@@ -1,9 +1,24 @@
 #!/usr/bin/env bash
-# Removes the Arch package that bin/install (or a repository) installed. User data stays:
+# Removes the package that bin/install (or a repository) installed. User data stays:
 # the desktop folder and ~/.local/state/dotdesktop.
 set -euo pipefail
 
-command -v pacman >/dev/null || { echo "uninstall: pacman not found (Arch only)" >&2; exit 1; }
+if command -v xbps-remove >/dev/null; then
+  if ! xbps-query dotdesktop >/dev/null; then
+    echo "uninstall: dotdesktop is not installed"
+    exit 0
+  fi
+  # Before the removal: the service would start the missing binary again and again. `stop` waits, `down` does not.
+  service="$HOME/.config/service/dotdesktop"
+  if [[ -e $service/supervise ]]; then
+    sv stop "$service" || true
+  fi
+  rm -rf "$service"
+  sudo xbps-remove -y dotdesktop
+  exit
+fi
+
+command -v pacman >/dev/null || { echo "uninstall: pacman not found (Arch and Void only)" >&2; exit 1; }
 mapfile -t pkgs < <(pacman -Qq dotdesktop dotdesktop-debug dotdesktop-git dotdesktop-git-debug 2>/dev/null || true)
 if [[ ${#pkgs[@]} -eq 0 ]]; then
   echo "uninstall: dotdesktop is not installed"

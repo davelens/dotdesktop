@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Void: builds the working tree and installs it as the XBPS package `dotdesktop`. bin/install runs this.
+# The files are those of package() in the Arch PKGBUILD, without the systemd unit.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# shellcheck source=/dev/null
+source packaging/arch/dotdesktop/PKGBUILD
+
+build_deps=(gcc rust cargo pkg-config libxkbcommon-devel)
+depends=(fontconfig libxkbcommon shared-mime-info)
+
+missing=()
+for dep in "${build_deps[@]}"; do
+  xbps-query "$dep" >/dev/null || missing+=("$dep")
+done
+[[ ${#missing[@]} -eq 0 ]] || sudo xbps-install -Sy "${missing[@]}"
+
+CARGO_TARGET_DIR=target cargo build --release --locked -p dotdesktop
+
+umask 022
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/src" "$stage/pkg"
+# shellcheck disable=SC2154 # pkgver, pkgdesc, url: the PKGBUILD's.
+ln -s "$PWD" "$stage/src/dotdesktop-$pkgver"
+(cd "$stage/src" && pkgdir="$stage/pkg" package)
+rm -r "$stage/pkg/usr/lib/systemd"
+rmdir "$stage/pkg/usr/lib"
+(
+  cd "$stage"
+  # shellcheck disable=SC2154
+  xbps-create -q -A "$(xbps-uhelper arch)" -n "dotdesktop-${pkgver}_1" -s "$pkgdesc" -H "$url" -l "${license[0]}" \
+    -D "$(printf '%s>=0 ' "${depends[@]}")" "$stage/pkg"
+  xbps-rindex -a ./*.xbps
+)
+# -f: the version stays the same between releases.
+sudo xbps-install -Syf -R "$stage" dotdesktop
+
+# Turnstile's user service, when dotsys has set it up: start the new binary.
+service="$HOME/.config/service/dotdesktop"
+if [[ -e $service/supervise ]]; then
+  sv restart "$service"
+elif pgrep -x dotdesktop >/dev/null; then
+  echo "install: a dotdesktop outside the service still runs the old binary; restart it" >&2
+fi

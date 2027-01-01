@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Builds the working tree (tracked files with their changes and new files that git does not
-# ignore) as the Arch package `dotdesktop` and installs it.
+# ignore) as the Arch or Void package `dotdesktop` and installs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-command -v makepkg >/dev/null || { echo "install: makepkg not found (Arch only; see packaging/README.md)" >&2; exit 1; }
+if ! command -v makepkg >/dev/null && ! command -v xbps-create >/dev/null; then
+  echo "install: neither makepkg nor xbps-create found (Arch and Void only; see packaging/README.md)" >&2
+  exit 1
+fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 pkg=packaging/arch/dotdesktop
 pkgver=$(sed -n 's/^pkgver=//p' "$pkg/PKGBUILD")
 [[ $pkgver == "$version" ]] || { echo "install: pkgver=$pkgver in $pkg/PKGBUILD, Cargo.toml has $version" >&2; exit 1; }
 echo "install: building $(git describe --always --dirty) as dotdesktop $version"
+
+command -v makepkg >/dev/null || exec packaging/void/install
 
 # makepkg takes a local file with the source's name instead of the download. The real file
 # times stay, so cargo's incremental build in the kept src/ sees every changed file.

@@ -6,7 +6,9 @@
 | `arch/dotdesktop-git/PKGBUILD` | `dotdesktop-git` (conflicts with `dotdesktop`) | GitHub `master` |
 | `void/srcpkgs/dotdesktop/template` | `dotdesktop` | GitHub tarball of tag `v<version>` |
 
-Both distributions install `/usr/bin/dotdesktop`. Arch also installs the systemd user unit `/usr/lib/systemd/user/dotdesktop.service`. Void has no unit: start the desktop from the compositor (Sway: `exec dotdesktop`; niri: `spawn-at-startup "dotdesktop"`).
+Both distributions install `/usr/bin/dotdesktop`. Arch also installs the systemd user unit `/usr/lib/systemd/user/dotdesktop.service`. To install the working tree without a repository, run `bin/install` (Arch and Void).
+
+Void has no unit: start the desktop from the compositor (Sway: `exec dotdesktop`; niri: `spawn-at-startup "dotdesktop"`).
 
 ## 1. Release a version
 
