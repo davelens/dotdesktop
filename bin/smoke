@@ -844,6 +844,9 @@ if [[ $labels -gt 0 ]]; then
     "rename start uri=$b_uri text=b.txt caret=5" "rename edit text=b.txt caret=0" \
     "rename edit text=xb.txt caret=1"
   pixels 109 94 ffffff
+  keys centered 7 home delete delete delete delete delete delete
+  after "$mark" '^rename edit text= caret=0$' || fail "rename: no empty edit"
+  pixels 64 100 000000 19 100 ffffff
   echo "smoke: rename edit ok"
 
   keys 6 1 escape
@@ -1884,7 +1887,7 @@ in_order "$mark" "menu activate item=new-folder" "menu close reason=activate" "n
   "select uri=$nf_uri" "rename start uri=$nf_uri text=New Folder caret=10 select=0..10"
 logged "$mark" "icon x=704 y=244 size=64 mime=inode/directory icon=$folder_png uri=$nf_uri"
 [[ -d "$tmp/desktop/New Folder" ]] || fail "menu new folder: no folder"
-pixels 693 315 cde0f8 689 315 ffffff
+pixels 736 315 cde0f8 693 315 ffffff 778 315 ffffff
 keys 39 1 escape
 logged "$mark" "rename cancel uri=$nf_uri"
 menu_lines "$mark"

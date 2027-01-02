@@ -52,6 +52,8 @@ An image wins over `text/uri-list` because browsers offer their web address next
 
 ## Selection in the rename edit
 
+The name input centers each line under the icon, including wrapped lines. The caret and selection follow the text as it changes. An empty input has a centered caret.
+
 Only a new entry starts with a selection; F2 still puts the caret at the end. The selection has the theme's `accent` at 25 % over white under it (libadwaita's text selection) and no caret. Any key ends it: an insert, Backspace or Delete replaces the selected chars; Left and Home go to its start, Right to its end, End to the end of the name. The extension is the part from the last `.` (`a.tar.gz` selects `a.tar`); a name with only a leading `.` is selected whole. No selection by Shift+arrows or the pointer.
 
 | Case | Result |

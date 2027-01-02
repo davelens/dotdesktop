@@ -71,6 +71,10 @@ fn fonts<'a>(
     )
 }
 
+fn centered_x(width: usize, advance: f32) -> f32 {
+    ((width as f32 - advance) / 2.0).max(0.0).floor()
+}
+
 pub fn render(font: &FontRef, name: &str, scale: u32) -> Label {
     let (logical, scaled) = fonts(font, scale);
     let (lines, elided) = layout(name, MAX_TEXT, |s| advance(&logical, s.chars()));
@@ -84,9 +88,7 @@ pub fn render(font: &FontRef, name: &str, scale: u32) -> Label {
     let line_height = scaled.height() + scaled.line_gap();
     let mut coverage = vec![0f32; w * h];
     for (i, line) in lines.iter().enumerate() {
-        let x = ((w as f32 - advance(&scaled, line.chars())) / 2.0)
-            .max(0.0)
-            .floor();
+        let x = centered_x(w, advance(&scaled, line.chars()));
         let baseline = scaled.ascent() + i as f32 * line_height;
         draw_line(&scaled, line.chars(), (x, baseline), w, &mut coverage);
     }
@@ -113,7 +115,7 @@ pub fn render(font: &FontRef, name: &str, scale: u32) -> Label {
     }
 }
 
-/// The edit look of a label: black left-aligned text and a 1 px caret on opaque white, wrapped
+/// The edit look of a label: centered black text and a 1 px caret on opaque white, wrapped
 /// by chars without a line limit. A `selection` has `accent` at 25 % under its chars (libadwaita's
 /// text selection) and no caret.
 pub fn render_edit(
@@ -135,43 +137,27 @@ pub fn render_edit(
     let line_height = scaled.height() + scaled.line_gap();
     let pad = self::scaled(EDIT_PAD, scale) as f32;
     let mut coverage = vec![0f32; w * h];
-    for (i, line) in lines.iter().enumerate() {
-        let baseline = pad + scaled.ascent() + i as f32 * line_height;
-        draw_line(
-            &scaled,
-            chars[line.clone()].iter().copied(),
-            (pad, baseline),
-            w,
-            &mut coverage,
-        );
-    }
-    let x_at = |line: &Range<usize>, end: usize| {
-        (pad + advance(&scaled, chars[line.start..end].iter().copied())) as usize
-    };
-    let rows = |i: usize| {
-        let top = pad + i as f32 * line_height;
-        top as usize..((top + line_height).ceil() as usize).min(h)
-    };
     let mut selected = vec![false; w * h];
-    match &selection {
-        Some(sel) => {
-            for (i, line) in lines.iter().enumerate() {
-                let (a, b) = (sel.start.max(line.start), sel.end.min(line.end));
-                if a < b {
-                    for y in rows(i) {
-                        selected[y * w + x_at(line, a).min(w)..y * w + x_at(line, b).min(w)]
-                            .fill(true);
-                    }
+    for (i, line) in lines.iter().enumerate() {
+        let top = pad + i as f32 * line_height;
+        let rows = top as usize..((top + line_height).ceil() as usize).min(h);
+        let text = chars[line.clone()].iter().copied();
+        let x = centered_x(w, advance(&scaled, text.clone()));
+        draw_line(&scaled, text, (x, top + scaled.ascent()), w, &mut coverage);
+        let x_at =
+            |end: usize| (x + advance(&scaled, chars[line.start..end].iter().copied())) as usize;
+        if let Some(sel) = &selection {
+            let (a, b) = (sel.start.max(line.start), sel.end.min(line.end));
+            if a < b {
+                let (left, right) = (x_at(a).min(w), x_at(b).min(w));
+                for y in rows {
+                    selected[y * w + left..y * w + right].fill(true);
                 }
             }
-        }
-        None => {
-            let (i, line) = (lines.iter().enumerate())
-                .rfind(|(_, line)| line.start <= caret)
-                .expect("wrap gives at least one line");
+        } else if line.contains(&caret) || (i + 1 == lines.len() && caret == line.end) {
             let caret_w = self::scaled(1, scale).max(1) as usize;
-            let x = x_at(line, caret).min(w - caret_w);
-            for y in rows(i) {
+            let x = x_at(caret).min(w - caret_w);
+            for y in rows {
                 coverage[y * w + x..y * w + x + caret_w].fill(1.0);
             }
         }
