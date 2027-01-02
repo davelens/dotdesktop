@@ -844,7 +844,16 @@ if [[ $labels -gt 0 ]]; then
     "rename start uri=$b_uri text=b.txt caret=5" "rename edit text=b.txt caret=0" \
     "rename edit text=xb.txt caret=1"
   pixels 109 94 ffffff
-  keys centered 7 home delete delete delete delete delete delete
+  keys word-select 9 home ctrl+shift+right type:new ctrl+shift+left type:abc
+  logged "$mark" "rename edit text=new.txt caret=3" "rename edit text=abc.txt caret=3"
+  keys word-skip 5 ctrl+right alt+left ctrl+left alt+right type:x
+  expect_sel "rename word movement" "rename edit text=abc.txt caret=7" \
+    "rename edit text=abc.txt caret=4" "rename edit text=abc.txt caret=0" \
+    "rename edit text=abc.txt caret=3" "rename edit text=abcx.txt caret=4"
+  keys word-delete 3 ctrl+backspace alt+right alt+backspace
+  expect_sel "rename word deletion" "rename edit text=.txt caret=0" \
+    "rename edit text=.txt caret=4" "rename edit text=. caret=1"
+  keys centered 2 ctrl+a delete
   after "$mark" '^rename edit text= caret=0$' || fail "rename: no empty edit"
   pixels 64 100 000000 19 100 ffffff
   echo "smoke: rename edit ok"

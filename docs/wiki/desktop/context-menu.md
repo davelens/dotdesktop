@@ -54,7 +54,7 @@ An image wins over `text/uri-list` because browsers offer their web address next
 
 The name input centers each line under the icon, including wrapped lines. The caret and selection follow the text as it changes. An empty input has a centered caret.
 
-Only a new entry starts with a selection; F2 still puts the caret at the end. The selection has the theme's `accent` at 25 % over white under it (libadwaita's text selection) and no caret. Any key ends it: an insert, Backspace or Delete replaces the selected chars; Left and Home go to its start, Right to its end, End to the end of the name. The extension is the part from the last `.` (`a.tar.gz` selects `a.tar`); a name with only a leading `.` is selected whole. No selection by Shift+arrows or the pointer.
+Only a new entry starts with a selection; F2 still puts the caret at the end. The selection has the theme's `accent` at 25 % over white under it (libadwaita's text selection) and no caret. Ctrl+A selects the whole name, including the extension. Hold Ctrl or Alt and press Left or Right to move by one word. Add Shift to extend or shrink the selection. Ctrl+Backspace or Alt+Backspace deletes the previous word, or only the selection if there is one. Spaces and punctuation, including dots and underscores, separate words. Typing replaces the selection. Backspace and Delete remove it. Left and Right collapse it to the start or end. Home and End go to the ends of the name. The extension is the part from the last `.` (`a.tar.gz` selects `a.tar`); a name with only a leading `.` is selected whole. Shift+arrows without Ctrl and the pointer do not select text.
 
 | Case | Result |
 |---|---|

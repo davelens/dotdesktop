@@ -50,7 +50,7 @@ use smithay_client_toolkit::{
         protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1,
     },
     registry::{ProvidesRegistryState, RegistryHandler, RegistryState},
-    seat::SeatState,
+    seat::{SeatState, keyboard::Modifiers},
     shell::{
         WaylandSurface,
         wlr_layer::{
@@ -291,8 +291,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         xdg_shell,
         menu: None,
         history: undo::History::default(),
-        ctrl: false,
-        shift: false,
+        modifiers: Modifiers::default(),
         cursor: None,
         edit: None,
         children: Vec::new(),
@@ -545,10 +544,7 @@ struct State {
     menu: Option<menu::Menu>,
     /// Undo and redo steps of the desktop's own actions.
     history: undo::History,
-    /// The Control modifier of the focused keyboard.
-    ctrl: bool,
-    /// The Shift modifier of the focused keyboard.
-    shift: bool,
+    modifiers: Modifiers,
     /// The URI of the cursor icon: where arrow keys start.
     cursor: Option<String>,
     /// The open label edit (F2).

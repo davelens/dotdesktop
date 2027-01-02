@@ -166,8 +166,7 @@ impl KeyboardHandler for State {
         _: u32,
     ) {
         println!("keyboard leave");
-        self.ctrl = false;
-        self.shift = false;
+        self.modifiers = Modifiers::default();
     }
 
     fn press_key(
@@ -187,12 +186,13 @@ impl KeyboardHandler for State {
             return;
         }
         if self.edit.is_some() {
-            if let Some(action) = edit_action(event.keysym, event.utf8.as_deref(), self.ctrl) {
+            if let Some(action) = edit_action(event.keysym, event.utf8.as_deref(), self.modifiers) {
                 self.rename_key(action, qh);
             }
             return;
         }
-        let Some(action) = key_action(event.keysym, self.ctrl, self.shift) else {
+        let Some(action) = key_action(event.keysym, self.modifiers.ctrl, self.modifiers.shift)
+        else {
             return;
         };
         println!("key action={}", action.name());
@@ -234,8 +234,7 @@ impl KeyboardHandler for State {
         _: RawModifiers,
         _: u32,
     ) {
-        self.ctrl = modifiers.ctrl;
-        self.shift = modifiers.shift;
+        self.modifiers = modifiers;
     }
 }
 

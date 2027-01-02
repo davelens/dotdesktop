@@ -743,7 +743,7 @@ impl SeatHandler for State {
             Capability::Pointer => self.dnd().release_pointers(&seat),
             Capability::Keyboard => {
                 self.dnd().release_keyboards(&seat);
-                self.ctrl = false;
+                self.modifiers = Default::default();
             }
             _ => {}
         }
@@ -754,7 +754,7 @@ impl SeatHandler for State {
         dnd.devices.retain(|d| d.data().seat() != &seat);
         dnd.release_pointers(&seat);
         dnd.release_keyboards(&seat);
-        self.ctrl = false;
+        self.modifiers = Default::default();
     }
 }
 
@@ -839,7 +839,7 @@ impl PointerHandler for State {
                     let hit = self.icons.iter().position(|icon| {
                         icon.surface == event.surface || icon.label.as_ref() == Some(&event.surface)
                     });
-                    if let Some(i) = hit.filter(|_| self.ctrl) {
+                    if let Some(i) = hit.filter(|_| self.modifiers.ctrl) {
                         let selected = self.icons[i].selected();
                         self.apply_changes(vec![(i, !selected)], qh);
                         self.cursor = Some(self.icons[i].uri.clone());

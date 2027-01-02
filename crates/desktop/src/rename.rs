@@ -1,14 +1,14 @@
 //! In-place label edit: F2 on one selected icon puts an edit look on its label surface; Enter
 //! renames the file in the desktop folder, never over an existing name; Escape or a left press
 //! cancels. A new entry starts with its name before the extension selected. Plain keyboard input:
-//! no IME, no selection by keys or pointer, chars not grapheme clusters.
+//! no IME or pointer selection, chars not grapheme clusters.
 
 use std::{collections::HashSet, fs, path::Path};
 
 use ab_glyph::FontRef;
 use smithay_client_toolkit::{
     reexports::client::{QueueHandle, protocol::wl_buffer::WlBuffer},
-    seat::keyboard::Keysym,
+    seat::keyboard::{Keysym, Modifiers},
     shell::WaylandSurface,
 };
 
@@ -62,14 +62,34 @@ impl Text {
         self.chars.iter().collect()
     }
 
-    /// An action on a selection: arrows go to its start or end, a deletion or an insert replaces
-    /// it. Every action ends the selection.
     pub fn apply(&mut self, action: &EditAction) {
+        match action {
+            EditAction::SelectAll => {
+                self.anchor = 0;
+                self.caret = self.chars.len();
+                return;
+            }
+            EditAction::WordLeft { select } | EditAction::WordRight { select } => {
+                if matches!(action, EditAction::WordLeft { .. }) {
+                    self.caret = self.previous_word();
+                } else {
+                    self.caret += word_distance(self.chars[self.caret..].iter().copied());
+                }
+                if !select {
+                    self.anchor = self.caret;
+                }
+                return;
+            }
+            _ => {}
+        }
         if let Some(range) = self.selection() {
             self.caret = range.start;
             match action {
                 EditAction::Right => self.caret = range.end,
-                EditAction::Backspace | EditAction::Delete | EditAction::Insert(_) => {
+                EditAction::Backspace
+                | EditAction::WordBackspace
+                | EditAction::Delete
+                | EditAction::Insert(_) => {
                     self.chars.drain(range);
                 }
                 _ => {}
@@ -84,6 +104,10 @@ impl Text {
         self.anchor = self.caret;
     }
 
+    fn previous_word(&self) -> usize {
+        self.caret - word_distance(self.chars[..self.caret].iter().rev().copied())
+    }
+
     fn apply_plain(&mut self, action: &EditAction) {
         let len = self.chars.len();
         match action {
@@ -91,6 +115,11 @@ impl Text {
             EditAction::Right => self.caret = (self.caret + 1).min(len),
             EditAction::Home => self.caret = 0,
             EditAction::End => self.caret = len,
+            EditAction::WordBackspace => {
+                let start = self.previous_word();
+                self.chars.drain(start..self.caret);
+                self.caret = start;
+            }
             EditAction::Backspace if self.caret > 0 => {
                 self.caret -= 1;
                 self.chars.remove(self.caret);
@@ -108,8 +137,22 @@ impl Text {
     }
 }
 
+/// Skip separators, then select the next run of letters and digits in either direction.
+fn word_distance(chars: impl Iterator<Item = char>) -> usize {
+    let mut chars = chars.peekable();
+    let mut distance = 0;
+    while chars.next_if(|c| !c.is_alphanumeric()).is_some() {
+        distance += 1;
+    }
+    distance + chars.take_while(|c| c.is_alphanumeric()).count()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditAction {
+    SelectAll,
+    WordLeft { select: bool },
+    WordRight { select: bool },
+    WordBackspace,
     Commit,
     Cancel,
     Left,
@@ -122,10 +165,18 @@ pub enum EditAction {
 }
 
 /// `utf8` comes from SCTK's xkb compose state: a held-back dead key gives `None`.
-pub fn edit_action(keysym: Keysym, utf8: Option<&str>, ctrl: bool) -> Option<EditAction> {
+pub fn edit_action(keysym: Keysym, utf8: Option<&str>, modifiers: Modifiers) -> Option<EditAction> {
+    let Modifiers {
+        ctrl, alt, shift, ..
+    } = modifiers;
+    let word = ctrl || alt;
     Some(match keysym {
         Keysym::Return | Keysym::KP_Enter => EditAction::Commit,
         Keysym::Escape => EditAction::Cancel,
+        Keysym::a | Keysym::A if ctrl => EditAction::SelectAll,
+        Keysym::Left if word => EditAction::WordLeft { select: shift },
+        Keysym::Right if word => EditAction::WordRight { select: shift },
+        Keysym::BackSpace if word => EditAction::WordBackspace,
         Keysym::Left => EditAction::Left,
         Keysym::Right => EditAction::Right,
         Keysym::Home => EditAction::Home,
@@ -374,31 +425,106 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{EditAction, Keysym, Text, edit_action};
+    use super::{EditAction, Keysym, Modifiers, Text, edit_action};
+
+    fn ctrl() -> Modifiers {
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn edit_actions_map() {
-        let insert = |s: &str| Some(EditAction::Insert(s.into()));
+        let plain = Modifiers::default();
         assert_eq!(
-            edit_action(Keysym::Return, Some("\r"), false),
+            edit_action(Keysym::Return, Some("\r"), plain),
             Some(EditAction::Commit)
         );
         assert_eq!(
-            edit_action(Keysym::KP_Enter, Some("\r"), false),
+            edit_action(Keysym::KP_Enter, Some("\r"), plain),
             Some(EditAction::Commit)
         );
         assert_eq!(
-            edit_action(Keysym::Escape, Some("\u{1b}"), false),
+            edit_action(Keysym::Escape, Some("\u{1b}"), plain),
             Some(EditAction::Cancel)
         );
         assert_eq!(
-            edit_action(Keysym::BackSpace, Some("\u{8}"), false),
+            edit_action(Keysym::BackSpace, Some("\u{8}"), plain),
             Some(EditAction::Backspace)
         );
-        assert_eq!(edit_action(Keysym::a, Some("a"), false), insert("a"));
-        assert_eq!(edit_action(Keysym::a, Some("a"), true), None);
-        assert_eq!(edit_action(Keysym::Tab, Some("\t"), false), None);
-        assert_eq!(edit_action(Keysym::dead_acute, None, false), None);
+        assert_eq!(
+            edit_action(Keysym::a, Some("a"), plain),
+            Some(EditAction::Insert("a".into()))
+        );
+        assert_eq!(
+            edit_action(Keysym::A, Some("A"), ctrl()),
+            Some(EditAction::SelectAll)
+        );
+        assert_eq!(edit_action(Keysym::c, Some("c"), ctrl()), None);
+        assert_eq!(edit_action(Keysym::Tab, Some("\t"), plain), None);
+        assert_eq!(edit_action(Keysym::dead_acute, None, plain), None);
+    }
+
+    #[test]
+    fn word_selection_keeps_the_anchor_and_replaces_the_selection() {
+        let mut text = Text::new("été report.txt");
+        let mods = Modifiers {
+            shift: true,
+            ..ctrl()
+        };
+        let left = edit_action(Keysym::Left, None, mods).unwrap();
+        let right = edit_action(Keysym::Right, None, mods).unwrap();
+        text.apply(&left);
+        assert_eq!(text.selection(), Some(11..14));
+        text.apply(&left);
+        assert_eq!(text.selection(), Some(4..14));
+        text.apply(&right);
+        assert_eq!(text.selection(), Some(10..14));
+        text.apply(&right);
+        assert_eq!(text.selection(), None);
+        text.apply(&EditAction::Home);
+        text.apply(&right);
+        assert_eq!(text.selection(), Some(0..3));
+        text.apply(&EditAction::Insert("new".into()));
+        assert_eq!(text.string(), "new report.txt");
+    }
+
+    #[test]
+    fn select_all_includes_the_extension_and_replaces_the_stem_selection() {
+        let mut text = Text::stem_selected("New File.txt", false);
+        text.apply(&edit_action(Keysym::a, Some("\u{1}"), ctrl()).unwrap());
+        assert_eq!(text.selection(), Some(0..12));
+        text.apply(&EditAction::Backspace);
+        assert_eq!(text.string(), "");
+    }
+
+    #[test]
+    fn word_movement_and_backspace_with_ctrl_or_alt() {
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        for mods in [ctrl(), alt] {
+            let left = edit_action(Keysym::Left, None, mods).unwrap();
+            let right = edit_action(Keysym::Right, None, mods).unwrap();
+            let back = edit_action(Keysym::BackSpace, None, mods).unwrap();
+            let mut text = Text::new("été report.txt");
+            text.apply(&left);
+            assert_eq!((text.caret, text.selection()), (11, None));
+            text.apply(&left);
+            assert_eq!(text.caret, 4);
+            text.apply(&right);
+            assert_eq!(text.caret, 10);
+            text.apply(&back);
+            assert_eq!(text.string(), "été .txt");
+            text.apply(&back);
+            text.apply(&back);
+            assert_eq!((text.string(), text.caret), (".txt".into(), 0));
+            let mut new = Text::stem_selected("New File.txt", false);
+            new.apply(&back);
+            assert_eq!(new.string(), ".txt");
+        }
     }
 
     #[test]
