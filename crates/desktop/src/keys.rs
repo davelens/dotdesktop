@@ -179,8 +179,10 @@ impl KeyboardHandler for State {
         event: KeyEvent,
     ) {
         if self.menu.is_some() {
-            if event.keysym == Keysym::Escape {
-                self.menu_close("escape");
+            match event.keysym {
+                Keysym::Escape => self.menu_close("escape"),
+                Keysym::Return | Keysym::KP_Enter => self.confirm_empty(),
+                _ => (),
             }
             return;
         }

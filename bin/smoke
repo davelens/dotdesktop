@@ -1908,6 +1908,14 @@ if [[ $labels -gt 0 ]]; then
   mark=$(wc -l <"$tmp/run.log")
   rm "$trash/files/.external"
   after "$mark" '^trash icon=user-trash$' || fail "external trash removal"
+  touch "$trash/files/keyboard"
+  keys trash-key 1 rclick:1210:600
+  menu_shown "Trash"
+  keys empty-key 1 click:1150:643
+  after "$mark" '^menu configure x=460 y=294 w=360 h=132$' || fail "no keyboard confirmation"
+  keys confirm-key 1 enter
+  after "$mark" '^trash emptied$' || fail "Enter did not empty trash"
+  [[ ! -e $trash/files/keyboard ]] || fail "Enter left a trashed file"
   [[ ! -e $trash/files/m2.txt && ! -e $trash/info/m2.txt.trashinfo ]] || fail "trash not empty"
 else
   keys trash-close 1 escape

@@ -25,7 +25,7 @@ Open, Cut, Copy, Rename, Move to Trash and Paste use the same actions as Enter, 
 
 ## Empty Trash
 
-Right-click Trash and select **Empty Trash…**. The menu closes and a centered modal asks whether to permanently delete all items in the home trash. Press and release on **Yes** to confirm. **No**, Escape or a click outside cancels. Without a font or a home trash path, only Open is available.
+Right-click Trash and select **Empty Trash…**. The menu closes and a centered modal asks whether to permanently delete all items in the home trash. Click **Yes** or press Enter (including keypad Enter) to confirm. **No**, Escape or a click outside cancels. Without a font or a home trash path, only Open is available.
 
 Confirmation permanently removes items from `$XDG_DATA_HOME/Trash/files` (default `~/.local/share/Trash/files`) and their matching `.trashinfo` files. It does not empty trash on other drives, even if the file manager shows it. The first error stops the operation and logs a warning. The desktop discards [undo and redo](undo.md) steps that restore trashed entries so they cannot restore a later item with the same name.
 

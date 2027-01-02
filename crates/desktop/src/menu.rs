@@ -361,6 +361,10 @@ impl State {
                     return true;
                 };
                 let action = menu.items[row].0;
+                if action == KeyAction::ConfirmEmpty {
+                    self.confirm_empty();
+                    return true;
+                }
                 println!("menu activate item={}", action.name());
                 self.menu_close("activate");
                 match action {
@@ -370,15 +374,6 @@ impl State {
                             (self.height as i32 - DIALOG.1) / 2,
                         );
                         self.show_popup(Kind::Confirm, pointer, center, serial, qh);
-                    }
-                    KeyAction::ConfirmEmpty => {
-                        if let Some(dir) = &self.trash {
-                            self.history.forget_restores();
-                            match fileops::empty_trash(dir) {
-                                Ok(()) => println!("trash emptied"),
-                                Err(e) => eprintln!("warning: empty trash: {e}"),
-                            }
-                        }
                     }
                     KeyAction::Cancel => (),
                     KeyAction::NewFolder | KeyAction::NewTextFile => {
@@ -399,6 +394,25 @@ impl State {
             _ => {}
         }
         true
+    }
+
+    pub fn confirm_empty(&mut self) {
+        if !self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == Kind::Confirm)
+        {
+            return;
+        }
+        println!("menu activate item={}", KeyAction::ConfirmEmpty.name());
+        self.menu_close("activate");
+        if let Some(dir) = &self.trash {
+            self.history.forget_restores();
+            match fileops::empty_trash(dir) {
+                Ok(()) => println!("trash emptied"),
+                Err(e) => eprintln!("warning: empty trash: {e}"),
+            }
+        }
     }
 
     /// Draws the menu again with `row` in the theme's hover colour.

@@ -12,7 +12,7 @@ End-to-end checks of the real binary in a private headless Sway, with test clien
 - Every desktop start unsets `XDG_STATE_HOME` / `XDG_DATA_HOME` and sets `HOME="$tmp/home"`; fixtures are in `tests/smoke/share`. Drop sources on a second filesystem live in a `/dev/shm/dotdesktop-smoke.*` folder (`$xfs`).
 - Test clients: `crates/desktop/examples/dnd_client.rs` (send, receive, band), `clip_client.rs`, `fm1_service.rs` (private D-Bus).
 - Each block ends with `smoke: <name> ok`; the run ends with `smoke: ok`. RSS: `smoke: rss_kb=` and `smoke: niri rss_kb=`.
-- The default-folder probes hide each system icon separately. The private file manager checks both shortcut URIs. The system icons block checks the centered Empty Trash dialog, selects No, verifies the file remains, then selects Yes in the temporary home. The smoke test checks the full and empty trash pixels, external changes and a full trash at restart. Both shortcuts move separately and together. Undo, redo and restart check their positions.
+- The default-folder probes hide each system icon separately. The private file manager checks both shortcut URIs. The system icons block checks the centered Empty Trash dialog, selects No, verifies the file remains, then tests both Yes and Enter in the temporary home. The smoke test checks the full and empty trash pixels, external changes and a full trash at restart. Both shortcuts move separately and together. Undo, redo and restart check their positions.
 - Late blocks, in order: outputs (shrink, grow, loss, none, back), output choice (`--output HEADLESS-4`), nested niri (`NIRI_BIN`, skips without niri), then a fifth desktop for scale (`output * scale 1.5`) and connection loss (kills the Sway; last block).
 
 ## Helpers
