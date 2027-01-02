@@ -1,8 +1,8 @@
 //! The dotshell theme: colors for the context menu and the selection highlight, and the font
 //! family. Read as `dshell` reads it (dotshell ADR 0003: its state files are the interface):
-//! `$XDG_DATA_HOME/dotshell-rs/general.json` `.theme` names the theme (default `catppuccin-mocha`),
-//! and `$XDG_DATA_HOME/dotshell-rs/themes/<name>.json` (user) wins over
-//! `$XDG_CONFIG_HOME/dotshell-rs/themes/<name>.json` (a linked checkout) and the package's
+//! `$XDG_DATA_HOME/dotshell/general.json` `.theme` names the theme (default `catppuccin-mocha`),
+//! and `$XDG_DATA_HOME/dotshell/themes/<name>.json` (user) wins over
+//! `$XDG_CONFIG_HOME/dotshell/themes/<name>.json` (a linked checkout) and the package's
 //! `/usr/share/dotshell/themes/<name>.json`. Without dotshell: the built-in look.
 // shortcut: dotshell's file layout is the contract; replace `load` when a central theme source exists
 
@@ -61,7 +61,7 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> Theme {
     let Some(data) = fileops::data_home(&env) else {
         return Theme::default();
     };
-    let general = data.join("dotshell-rs/general.json");
+    let general = data.join("dotshell/general.json");
     let name = match fs::read(&general) {
         Ok(bytes) => match theme_name(&bytes) {
             Ok(name) => name,
@@ -92,10 +92,10 @@ pub fn load(env: impl Fn(&str) -> Option<String>) -> Theme {
 /// The folders whose changes can change the theme: dotshell's data folder (`general.json`, written
 /// by the shell for `dshell theme set`) and the theme folders.
 pub fn watch_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let data = fileops::data_home(&env).map(|d| d.join("dotshell-rs"));
+    let data = fileops::data_home(&env).map(|d| d.join("dotshell"));
     let config = fileops::config_dirs(&env).into_iter().next();
     (data.iter().flat_map(|d| [d.clone(), d.join("themes")]))
-        .chain(config.map(|c| c.join("dotshell-rs/themes")))
+        .chain(config.map(|c| c.join("dotshell/themes")))
         .chain([PACKAGED.into()])
         .collect()
 }
@@ -125,7 +125,7 @@ fn candidates(
     data_home: &std::path::Path,
     config_home: Option<PathBuf>,
 ) -> Vec<PathBuf> {
-    let file = format!("dotshell-rs/themes/{name}.json");
+    let file = format!("dotshell/themes/{name}.json");
     std::iter::once(data_home.join(&file))
         .chain(config_home.map(|c| c.join(&file)))
         .chain([PathBuf::from(format!("{PACKAGED}/{name}.json"))])
@@ -254,9 +254,9 @@ mod tests {
         assert_eq!(
             watch_dirs(env),
             [
-                PathBuf::from("/h/.local/share/dotshell-rs"),
-                PathBuf::from("/h/.local/share/dotshell-rs/themes"),
-                PathBuf::from("/h/.config/dotshell-rs/themes"),
+                PathBuf::from("/h/.local/share/dotshell"),
+                PathBuf::from("/h/.local/share/dotshell/themes"),
+                PathBuf::from("/h/.config/dotshell/themes"),
                 PathBuf::from("/usr/share/dotshell/themes")
             ]
         );
@@ -268,8 +268,8 @@ mod tests {
         assert_eq!(
             candidates("nord", data, Some(PathBuf::from("/c"))),
             [
-                PathBuf::from("/d/dotshell-rs/themes/nord.json"),
-                PathBuf::from("/c/dotshell-rs/themes/nord.json"),
+                PathBuf::from("/d/dotshell/themes/nord.json"),
+                PathBuf::from("/c/dotshell/themes/nord.json"),
                 PathBuf::from("/usr/share/dotshell/themes/nord.json")
             ]
         );

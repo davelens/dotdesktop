@@ -206,7 +206,7 @@ share=$PWD/tests/smoke/share
 # Fixture default application for text/plain: the only application the main run can start.
 mkdir -p "$tmp/home/.config" "$tmp/home/.local/share/applications"
 # Empty dotshell folders: the theme watch has folders at start, the look stays built in.
-mkdir -p "$tmp/home/.local/share/dotshell-rs/themes"
+mkdir -p "$tmp/home/.local/share/dotshell/themes"
 printf '[Default Applications]\ntext/plain=missing.desktop;smoke-open.desktop;\n' \
   >"$tmp/home/.config/mimeapps.list"
 cat >"$tmp/home/.local/share/applications/smoke-open.desktop" <<EOF
@@ -1563,7 +1563,7 @@ echo "smoke: menu desktop escape ok"
 # Theme: a dotshell theme change (general.json replaced, as the shell's atomic write does) colours
 # the highlight, the menu and the folder icons (the red fixture folder 'dir' at 640 496 turns
 # into the accent), and draws the icons again for its font; removed after.
-dotshell=$tmp/home/.local/share/dotshell-rs
+dotshell=$tmp/home/.local/share/dotshell
 wait_reload() {
   after "$mark" '^theme reload$' || fail "$1: no 'theme reload'"
   after "$mark" '^font path=' || fail "$1: no 'font path='"
