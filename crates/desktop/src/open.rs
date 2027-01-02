@@ -7,11 +7,11 @@ use crate::State;
 
 impl State {
     // shortcut: no startup notification or xdg-activation token; pass XDG_ACTIVATION_TOKEN when new windows must get focus
-    pub fn open(&mut self, entry: &fileops::Entry, uri: &str) {
-        if entry.kind == fileops::Kind::Folder {
+    pub fn open(&mut self, item: &crate::icon::Item, uri: &str) {
+        let Some(entry) = item.file().filter(|e| e.kind == fileops::Kind::File) else {
             show_folder(uri);
             return;
-        }
+        };
         let mime = self.mime_db.mime_type(&entry.name, entry.kind).to_string();
         let env = |key: &str| std::env::var(key).ok();
         let app = fileops::default_app(

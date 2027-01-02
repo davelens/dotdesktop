@@ -23,6 +23,7 @@ Undo of a copy uses the trash, not a delete, so edits made to a copy are not los
 ## Not undone
 
 - A drag from the desktop into another application: that application does the move (for example Nautilus, which has its own Ctrl+Z).
+- [Empty Trash](context-menu.md#empty-trash) permanently deletes home trash contents and clears restore steps.
 - The clipboard: undo of a cut paste moves the files back but does not put them on the clipboard again.
 
 ## History

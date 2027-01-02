@@ -54,6 +54,11 @@ pub struct History {
 }
 
 impl History {
+    pub fn forget_restores(&mut self) {
+        self.undo.retain(|op| !matches!(op, Op::Restore(_)));
+        self.redo.retain(|op| !matches!(op, Op::Restore(_)));
+    }
+
     /// A new user action: its reversing `op` becomes the next undo; the redo steps end.
     pub fn record(&mut self, op: Op) {
         if op.is_empty() {
@@ -115,7 +120,7 @@ impl State {
     pub fn cell_of(&self, path: &Path) -> Option<Cell> {
         self.icons
             .iter()
-            .find(|icon| icon.entry.path == path)
+            .find(|icon| icon.entry.file().is_some_and(|e| e.path == path))
             .map(|icon| icon.cell)
     }
 
@@ -202,12 +207,16 @@ impl State {
         let moving: HashSet<String> = items.iter().map(|(name, _)| name.clone()).collect();
         let mut reverse = Vec::new();
         for (name, cell) in items {
-            let Some(i) = self.icons.iter().position(|icon| icon.entry.name == name) else {
+            let Some(i) = self
+                .icons
+                .iter()
+                .position(|icon| icon.entry.position_key() == name)
+            else {
                 eprintln!("warning: {verb} arrange {name}: gone");
                 continue;
             };
             let held = (self.icons.iter())
-                .any(|icon| icon.cell == cell && !moving.contains(&icon.entry.name));
+                .any(|icon| icon.cell == cell && !moving.contains(icon.entry.position_key()));
             if held || cell.0 >= grid.columns || cell.1 >= grid.rows {
                 eprintln!(
                     "warning: {verb} arrange {name}: cell {} {} not free",
@@ -235,6 +244,18 @@ mod tests {
 
     fn trash(name: &str) -> Op {
         Op::Trash(vec![PathBuf::from(name)])
+    }
+
+    #[test]
+    fn empty_trash_invalidates_only_restores_in_both_directions() {
+        let mut h = History::default();
+        let restore = Op::Restore(vec![("trashed".into(), "original".into(), None)]);
+        h.record(trash("keep"));
+        h.record(restore.clone());
+        h.push_redo(restore);
+        h.forget_restores();
+        assert_eq!(h.take_undo(), Some(trash("keep")));
+        assert_eq!(h.take_redo(), None);
     }
 
     #[test]

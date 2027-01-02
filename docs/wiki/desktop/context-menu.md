@@ -11,15 +11,23 @@ A right press opens a menu with the actions for the icons under it, or for the e
 | Menu | Items (in order) | Log names |
 |---|---|---|
 | Icon (`Kind::Icon`) | Open, Cut, Copy, Rename…, Move to Trash | `open,cut,copy,rename,trash` |
+| My computer | Open | `open` |
+| Trash | Open, Empty Trash… | `open,empty-trash` |
 | Empty desktop (`Kind::Desktop`) | New Folder, New Text File, Paste (only when the clipboard holds files or an image) | `new-folder,new-text-file[,paste]` |
 
-An item runs the same `KeyAction` as its key (Enter, Ctrl+X, Ctrl+C, F2, Delete, Ctrl+V); New Folder and New Text File have no key.
+Open, Cut, Copy, Rename, Move to Trash and Paste use the same actions as Enter, Ctrl+X, Ctrl+C, F2, Delete and Ctrl+V. Empty Trash, New Folder and New Text File have no key.
 
 ## Workflow
 
-1. A right press on an unselected icon selects only it; on a selected icon or the empty desktop the selection stays (Nautilus 51.2). Logs `menu open kind=<icon|desktop> x= y= items=…`.
+1. A right press on an unselected icon selects only it; on a selected file or the empty desktop the selection stays. A system icon always becomes the only selection. Logs `menu open kind=<icon|computer|trash|desktop> x= y= items=…`.
 2. The menu is an `xdg_popup` of the layer surface at the press position, `menu::WIDTH` (160) × `2 + 28 × items` logical pixels.
 3. A left release on a row runs its action (`menu activate item=<name>`, `menu close reason=activate`). Escape, a press outside or the compositor's `popup_done` closes it (`reason=escape|press|done`).
+
+## Empty Trash
+
+Right-click Trash and select **Empty Trash…**. The menu closes and a centered modal asks whether to permanently delete all items in the home trash. Press and release on **Yes** to confirm. **No**, Escape or a click outside cancels. Without a font or a home trash path, only Open is available.
+
+Confirmation permanently removes items from `$XDG_DATA_HOME/Trash/files` (default `~/.local/share/Trash/files`) and their matching `.trashinfo` files. It does not empty trash on other drives, even if the file manager shows it. The first error stops the operation and logs a warning. The desktop discards [undo and redo](undo.md) steps that restore trashed entries so they cannot restore a later item with the same name.
 
 ## Paste
 

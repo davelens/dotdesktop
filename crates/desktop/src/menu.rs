@@ -23,7 +23,6 @@ use smithay_client_toolkit::{
         popup::{Popup, PopupConfigure, PopupHandler},
         window::{Window, WindowConfigure, WindowHandler},
     },
-    shm::Shm,
 };
 
 use crate::{
@@ -39,10 +38,25 @@ use crate::{
 const BTN_RIGHT: u32 = 0x111;
 pub const WIDTH: i32 = 160;
 pub const ITEM_H: i32 = 28;
+pub const DIALOG: (i32, i32) = (360, 132);
+pub const BUTTONS: [(i32, i32); 2] = [(12, 174), (186, 348)];
+pub const BUTTON_Y: std::ops::Range<i32> = 88..120;
+
+fn button_at(x: f64, y: f64) -> Option<usize> {
+    if !(BUTTON_Y.start as f64..BUTTON_Y.end as f64).contains(&y) {
+        return None;
+    }
+    BUTTONS
+        .iter()
+        .position(|&(left, right)| (left as f64..right as f64).contains(&x))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Icon,
+    Computer,
+    Trash,
+    Confirm,
     Desktop,
 }
 
@@ -50,6 +64,12 @@ pub enum Kind {
 /// removed; Paste only when the clipboard holds something pasteable (`paste`).
 pub fn items(kind: Kind, paste: bool) -> Vec<(KeyAction, &'static str)> {
     match kind {
+        Kind::Confirm => vec![(KeyAction::Cancel, "No"), (KeyAction::ConfirmEmpty, "Yes")],
+        Kind::Computer => vec![(KeyAction::Open, "Open")],
+        Kind::Trash => vec![
+            (KeyAction::Open, "Open"),
+            (KeyAction::EmptyTrash, "Empty Trash…"),
+        ],
         Kind::Icon => vec![
             (KeyAction::Open, "Open"),
             (KeyAction::Cut, "Cut"),
@@ -88,7 +108,19 @@ pub fn right_press_changes(selected: &[bool], hit: Option<usize>) -> Vec<(usize,
     }
 }
 
+impl Kind {
+    fn size(self, count: usize) -> (i32, i32) {
+        if self == Self::Confirm {
+            DIALOG
+        } else {
+            (WIDTH, 2 + ITEM_H * count as i32)
+        }
+    }
+}
+
 pub struct Menu {
+    kind: Kind,
+    pressed: Option<usize>,
     popup: Popup,
     items: Vec<(KeyAction, &'static str)>,
     buffer: WlBuffer,
@@ -104,26 +136,40 @@ pub struct Menu {
     hovered: Option<usize>,
 }
 
-/// The menu of `items` with the `hovered` row, drawn at `scale`.
-fn menu_buffer(
-    shm: &Shm,
-    items: &[(KeyAction, &str)],
-    theme: &Theme,
-    font: Option<&[u8]>,
-    hovered: Option<usize>,
-    scale: u32,
-    qh: &QueueHandle<State>,
-) -> Result<WlBuffer, Box<dyn Error>> {
-    let labels: Vec<&str> = items.iter().map(|(_, label)| *label).collect();
-    let font = font.and_then(|data| FontRef::try_from_slice(data).ok());
-    let pixels = label::render_menu(font.as_ref(), &labels, scale, theme, hovered);
-    let h = 2 + ITEM_H as u32 * labels.len() as u32;
-    let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-    let (w, h) = (label::scaled(WIDTH as u32, scale), label::scaled(h, scale));
-    shm_buffer(shm, w, h, fill, qh)
-}
-
 impl State {
+    fn menu_buffer(
+        &self,
+        kind: Kind,
+        items: &[(KeyAction, &str)],
+        theme: &Theme,
+        font: Option<&[u8]>,
+        hovered: Option<usize>,
+        qh: &QueueHandle<State>,
+    ) -> Result<WlBuffer, Box<dyn Error>> {
+        let labels: Vec<_> = items.iter().map(|(_, label)| *label).collect();
+        let font = font.and_then(|data| FontRef::try_from_slice(data).ok());
+        let pixels = if kind == Kind::Confirm {
+            label::render_confirmation(
+                font.as_ref().ok_or("no confirmation font")?,
+                &labels,
+                self.scale,
+                theme,
+                hovered,
+            )
+        } else {
+            label::render_menu(font.as_ref(), &labels, self.scale, theme, hovered)
+        };
+        let (w, h) = kind.size(labels.len());
+        let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
+        shm_buffer(
+            &self.shm,
+            label::scaled(w as u32, self.scale),
+            label::scaled(h as u32, self.scale),
+            fill,
+            qh,
+        )
+    }
+
     /// A right press with no menu open.
     fn menu_open(
         &mut self,
@@ -138,7 +184,12 @@ impl State {
             .icons
             .iter()
             .position(|icon| &icon.surface == surface || icon.label.as_ref() == Some(surface));
-        self.apply_changes(right_press_changes(&self.selection(), hit), qh);
+        let changes = if hit.is_some_and(|i| self.icons[i].entry.file().is_none()) {
+            press_changes(&self.selection(), hit)
+        } else {
+            right_press_changes(&self.selection(), hit)
+        };
+        self.apply_changes(changes, qh);
         if let Some(i) = hit {
             self.cursor = Some(self.icons[i].uri.clone());
         }
@@ -147,9 +198,24 @@ impl State {
         }
         let (x, y) = self.layer_pos(surface, px, py);
         let kind = match hit {
-            Some(_) => Kind::Icon,
+            Some(i) => match self.icons[i].entry {
+                crate::icon::Item::Computer => Kind::Computer,
+                crate::icon::Item::Trash => Kind::Trash,
+                crate::icon::Item::File(_) => Kind::Icon,
+            },
             None => Kind::Desktop,
         };
+        self.show_popup(kind, pointer, (x, y), serial, qh);
+    }
+
+    fn show_popup(
+        &mut self,
+        kind: Kind,
+        pointer: &WlPointer,
+        (x, y): (i32, i32),
+        serial: u32,
+        qh: &QueueHandle<State>,
+    ) {
         let theme = theme::load(|key| std::env::var(key).ok());
         let font = (self.font.as_ref())
             .and_then(|path| fs::read(path).ok())
@@ -158,20 +224,15 @@ impl State {
             eprintln!("warning: menu: no font");
         }
         let paste = pointer_seat(pointer).and_then(|seat| self.paste_offer(seat));
-        let items = items(kind, paste.is_some());
-        let h = 2 + ITEM_H * items.len() as i32;
-        let buffer = menu_buffer(
-            &self.shm,
-            &items,
-            &theme,
-            font.as_deref(),
-            None,
-            self.scale,
-            qh,
-        );
+        let mut items = items(kind, paste.is_some());
+        if kind == Kind::Trash && (font.is_none() || self.trash.is_none()) {
+            items.truncate(1);
+        }
+        let (w, h) = kind.size(items.len());
+        let buffer = self.menu_buffer(kind, &items, &theme, font.as_deref(), None, qh);
         let popup =
             buffer.and_then(
-                |buffer| match self.menu_popup(pointer, (x, y), h, serial, qh) {
+                |buffer| match self.menu_popup(pointer, (x, y), (w, h), serial, qh) {
                     Ok(popup) => Ok((popup, buffer)),
                     Err(e) => {
                         buffer.destroy();
@@ -185,12 +246,15 @@ impl State {
         };
         let viewport = self.viewporter.as_ref().map(|viewporter| {
             let viewport = viewporter.get_viewport(popup.wl_surface(), qh, ());
-            viewport.set_destination(WIDTH, h);
+            viewport.set_destination(w, h);
             viewport
         });
         let names: Vec<&str> = items.iter().map(|(a, _)| a.name()).collect();
         let kind_name = match kind {
             Kind::Icon => "icon",
+            Kind::Computer => "computer",
+            Kind::Trash => "trash",
+            Kind::Confirm => "confirm-empty",
             Kind::Desktop => "desktop",
         };
         println!(
@@ -198,6 +262,8 @@ impl State {
             names.join(",")
         );
         self.menu = Some(Menu {
+            kind,
+            pressed: None,
             popup,
             items,
             buffer,
@@ -214,14 +280,14 @@ impl State {
         &self,
         pointer: &WlPointer,
         (x, y): (i32, i32),
-        h: i32,
+        (w, h): (i32, i32),
         serial: u32,
         qh: &QueueHandle<State>,
     ) -> Result<Popup, Box<dyn Error>> {
         let xdg_shell = self.xdg_shell.as_ref().ok_or("no xdg_wm_base")?;
         let seat = pointer_seat(pointer).ok_or("pointer without seat")?;
         let positioner = XdgPositioner::new(xdg_shell)?;
-        positioner.set_size(WIDTH, h);
+        positioner.set_size(w, h);
         positioner.set_anchor_rect(x, y, 1, 1);
         positioner.set_anchor(Anchor::TopLeft);
         positioner.set_gravity(Gravity::BottomRight);
@@ -248,7 +314,7 @@ impl State {
         event: &PointerEvent,
         qh: &QueueHandle<State>,
     ) -> bool {
-        let Some(menu) = &self.menu else {
+        let Some(menu) = &mut self.menu else {
             if let PointerEventKind::Press {
                 button: BTN_RIGHT,
                 serial,
@@ -269,8 +335,16 @@ impl State {
         }
         let at = menu.at;
         let (x, y) = event.position;
-        let row = row_at(x, y, menu.items.len());
+        let confirm = menu.kind == Kind::Confirm;
+        let row = if confirm {
+            button_at(x, y)
+        } else {
+            row_at(x, y, menu.items.len())
+        };
         match event.kind {
+            PointerEventKind::Press {
+                button: BTN_LEFT, ..
+            } if confirm => menu.pressed = row,
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 self.menu_hover(row, qh)
             }
@@ -280,6 +354,9 @@ impl State {
                 serial,
                 ..
             } => {
+                if confirm && menu.pressed.take() != row {
+                    return true;
+                }
                 let Some(row) = row else {
                     return true;
                 };
@@ -287,6 +364,23 @@ impl State {
                 println!("menu activate item={}", action.name());
                 self.menu_close("activate");
                 match action {
+                    KeyAction::EmptyTrash => {
+                        let center = (
+                            (self.width as i32 - DIALOG.0) / 2,
+                            (self.height as i32 - DIALOG.1) / 2,
+                        );
+                        self.show_popup(Kind::Confirm, pointer, center, serial, qh);
+                    }
+                    KeyAction::ConfirmEmpty => {
+                        if let Some(dir) = &self.trash {
+                            self.history.forget_restores();
+                            match fileops::empty_trash(dir) {
+                                Ok(()) => println!("trash emptied"),
+                                Err(e) => eprintln!("warning: empty trash: {e}"),
+                            }
+                        }
+                    }
+                    KeyAction::Cancel => (),
                     KeyAction::NewFolder | KeyAction::NewTextFile => {
                         self.new_entry(action, Some(at), qh)
                     }
@@ -316,18 +410,20 @@ impl State {
         let name = row.map_or("none", |r| menu.items[r].0.name());
         println!("menu hover item={name}");
         let menu = self.menu.as_ref().expect("checked above");
-        let buffer = menu_buffer(
-            &self.shm,
+        let buffer = self.menu_buffer(
+            menu.kind,
             &menu.items,
             &menu.theme,
             menu.font.as_deref(),
             row,
-            self.scale,
             qh,
         );
         let buffer = match buffer {
             Ok(buffer) => buffer,
-            Err(e) => return eprintln!("warning: menu: {e}"),
+            Err(e) => {
+                self.menu_close("error");
+                return eprintln!("warning: menu: {e}");
+            }
         };
         let menu = self.menu.as_mut().expect("checked above");
         let surface = menu.popup.wl_surface();
@@ -401,6 +497,19 @@ impl WindowHandler for State {
 #[cfg(test)]
 mod tests {
     use super::{KeyAction, Kind, items, row_at};
+
+    #[test]
+    fn only_confirmation_buttons_are_clickable() {
+        assert_eq!(super::button_at(90.0, 104.0), Some(0));
+        assert_eq!(super::button_at(270.0, 104.0), Some(1));
+        assert_eq!(super::button_at(180.0, 104.0), None);
+        assert_eq!(super::button_at(270.0, 50.0), None);
+        assert_eq!(super::button_at(350.0, 120.0), None);
+        assert_eq!(
+            items(Kind::Confirm, false),
+            [(KeyAction::Cancel, "No"), (KeyAction::ConfirmEmpty, "Yes")]
+        );
+    }
 
     #[test]
     fn menu_items() {

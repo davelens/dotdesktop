@@ -278,7 +278,10 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         positions,
         saved,
         dropped: HashMap::new(),
+        hide_trash: args.iter().any(|arg| arg == "--hide-trash"),
+        hide_my_computer: args.iter().any(|arg| arg == "--hide-my-computer"),
         trash: fileops::home_trash(env),
+        trash_full: false,
         rasters: HashMap::new(),
         mime_db,
         theme,
@@ -338,6 +341,32 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
                 Ok(PostAction::Continue)
             })
             .map_err(|e| e.error)?;
+    }
+    if !state.hide_trash
+        && let Some(dir) = &state.trash
+    {
+        match fileops::Watch::follow(&dir.join("files")) {
+            Ok(watch) => {
+                let source = Generic::new(watch, Interest::READ, Mode::Level);
+                let handle = qh.clone();
+                event_loop
+                    .handle()
+                    .insert_source(source, move |_, watch, state| {
+                        match watch.drain() {
+                            Ok(0) => (),
+                            Ok(_) => state.refresh_trash(&handle),
+                            Err(e) => {
+                                eprintln!("warning: trash watch: {e}");
+                                return Ok(PostAction::Remove);
+                            }
+                        }
+                        Ok(PostAction::Continue)
+                    })
+                    .map_err(|e| e.error)?;
+            }
+            Err(e) => eprintln!("warning: trash watch: {e}"),
+        }
+        state.refresh_trash(&qh);
     }
     // shortcut: theme folders that are missing at start are not watched; restart after dotshell is installed
     if let Some(watch) = theme_watch {
@@ -495,8 +524,11 @@ struct State {
     saved: HashMap<String, positions::Cell>,
     /// The cells of dropped entries (`drop.rs`), taken by the next `sync`.
     dropped: HashMap<String, positions::Cell>,
+    hide_trash: bool,
+    hide_my_computer: bool,
     /// The home trash; `None` without `HOME` and `XDG_DATA_HOME`.
     trash: Option<PathBuf>,
+    trash_full: bool,
     /// One icon lookup and one raster per MIME type, shared by its icons.
     /// shortcut: rasters stay cached after their last icon is removed; free them when many MIME types come and go
     rasters: HashMap<String, (Option<PathBuf>, Option<WlBuffer>)>,
@@ -580,7 +612,10 @@ impl State {
         let icons = std::mem::take(&mut self.icons);
         // Before a configure `entries` is the list and there are no icons.
         if self.configured {
-            self.entries = icons.iter().map(|icon| icon.entry.clone()).collect();
+            self.entries = icons
+                .iter()
+                .filter_map(|icon| icon.entry.file().cloned())
+                .collect();
         }
         for icon in icons {
             icon.destroy();
@@ -602,10 +637,91 @@ impl State {
         self.layer.commit();
     }
 
+    fn refresh_trash(&mut self, qh: &QueueHandle<Self>) {
+        let Some(dir) = &self.trash else { return };
+        let full = match fileops::trash::has_items(dir) {
+            Ok(full) => full,
+            Err(e) => return eprintln!("warning: trash contents: {e}"),
+        };
+        if self.trash_full == full {
+            return;
+        }
+        self.trash_full = full;
+        let Some(index) = self
+            .icons
+            .iter()
+            .position(|icon| icon.entry == icon::Item::Trash)
+        else {
+            return;
+        };
+        let (name, _, buffer) = self.icon_raster(&icon::Item::Trash, qh);
+        println!("trash icon={name}");
+        let icon = &mut self.icons[index];
+        icon.buffer = buffer;
+        icon.surface.attach(Some(&icon.buffer), 0, 0);
+        icon.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        icon.surface.commit();
+        self.layer.commit();
+    }
+
+    fn icon_raster(
+        &mut self,
+        entry: &icon::Item,
+        qh: &QueueHandle<Self>,
+    ) -> (&str, String, WlBuffer) {
+        use icon::Item;
+        let mime = match entry {
+            Item::File(e) => self.mime_db.mime_type(&e.name, e.kind),
+            Item::Computer => "computer",
+            Item::Trash if self.trash_full => "user-trash-full",
+            Item::Trash => "user-trash",
+        };
+        let folder = entry
+            .file()
+            .is_some_and(|e| e.kind == fileops::Kind::Folder);
+        let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
+            let px = label::scaled(icon::SIZE, self.scale);
+            let names = if entry.file().is_some() {
+                self.mime_db.icon_names(mime)
+            } else {
+                vec![mime.into()]
+            };
+            let path = self.theme.lookup(&names, px);
+            let tint = folder.then(|| self.colors.folder_tint()).flatten();
+            let buffer = path
+                .as_deref()
+                .and_then(|p| raster::load(p, px, tint))
+                .or_else(|| raster::builtin(mime, px))
+                .map(|pixels| {
+                    let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
+                    shm_buffer(&self.shm, px, px, fill, qh).expect("create icon wl_shm buffer")
+                });
+            (path, buffer)
+        });
+        let buffer = buffer.as_ref().unwrap_or(if folder {
+            &self.folder_buffer
+        } else {
+            &self.file_buffer
+        });
+        let path = path
+            .as_ref()
+            .map_or("none".into(), |p| p.display().to_string());
+
+        (mime, path, buffer.clone())
+    }
+
     /// Makes `icons` match `entries`: icons of equal entries stay in their cells, others are
     /// removed or made in placed cells; then saves the cells when they changed.
     fn sync(&mut self, entries: Vec<fileops::Entry>, qh: &QueueHandle<Self>) {
-        let wanted: HashSet<&fileops::Entry> = entries.iter().collect();
+        use icon::Item;
+        let files = entries.len();
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(Item::File)
+            .chain((!self.hide_my_computer).then_some(Item::Computer))
+            .chain((!self.hide_trash).then_some(Item::Trash))
+            .collect();
+        let wanted: HashSet<_> = entries.iter().collect();
         let mut kept = HashMap::new();
         for icon in std::mem::take(&mut self.icons) {
             if wanted.contains(&icon.entry) {
@@ -637,17 +753,21 @@ impl State {
                 .map_err(|e| eprintln!("warning: font {}: {e}", path.display()))
                 .ok()
         });
-        let taken: HashSet<positions::Cell> = kept.values().map(|icon| icon.cell).collect();
+        let grid = self.grid();
+        let taken: HashSet<_> = kept.values().map(|icon| icon.cell).collect();
         let new: Vec<&str> = (entries.iter())
             .filter(|entry| !kept.contains_key(*entry))
-            .map(|entry| entry.name.as_str())
+            .map(Item::position_key)
             .collect();
         // `saved` stays the file content, so `save_positions` still writes the dropped cells.
         let mut wish = self.saved.clone();
+        for item in &entries {
+            if let Some(cell) = item.default_cell(grid) {
+                wish.entry(item.position_key().to_owned()).or_insert(cell);
+            }
+        }
         wish.extend(std::mem::take(&mut self.dropped));
-        let grid = self.grid();
         let mut cells = positions::place(&new, &wish, &taken, grid.columns, grid.rows).into_iter();
-        let surface = self.layer.wl_surface();
         for entry in entries {
             if let Some(icon) = kept.remove(&entry) {
                 self.icons.push(icon);
@@ -655,45 +775,31 @@ impl State {
             }
             let cell = cells.next().expect("one placed cell per new entry");
             let (x, y) = grid.position(cell);
-            let mime = self.mime_db.mime_type(&entry.name, entry.kind);
-            let (path, buffer) = self.rasters.entry(mime.to_string()).or_insert_with(|| {
-                let px = label::scaled(icon::SIZE, self.scale);
-                let path = self.theme.lookup(&self.mime_db.icon_names(mime), px);
-                let tint = (entry.kind == fileops::Kind::Folder)
-                    .then(|| self.colors.folder_tint())
-                    .flatten();
-                let buffer =
-                    path.as_deref()
-                        .and_then(|p| raster::load(p, px, tint))
-                        .map(|pixels| {
-                            let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&pixels);
-                            shm_buffer(&self.shm, px, px, fill, qh)
-                                .expect("create icon wl_shm buffer")
-                        });
-                (path, buffer)
-            });
-            let buffer = buffer.as_ref().unwrap_or(match entry.kind {
-                fileops::Kind::File => &self.file_buffer,
-                fileops::Kind::Folder => &self.folder_buffer,
-            });
-            let path = path
-                .as_ref()
-                .map_or("none".into(), |p| p.display().to_string());
-            let uri = fileops::file_uri(&entry.path);
+            let (name, uri) = match &entry {
+                Item::File(e) => (e.name.as_str(), fileops::file_uri(&e.path)),
+                Item::Computer => ("My computer", "file:///".into()),
+                Item::Trash => ("Trash", "trash:///".into()),
+            };
+            let (mime, path, buffer) = self.icon_raster(&entry, qh);
+            let prefix = if entry.file().is_some() {
+                ""
+            } else {
+                "system "
+            };
             println!(
-                "icon x={x} y={y} size={} mime={mime} icon={path} uri={uri}",
+                "{prefix}icon x={x} y={y} size={} mime={mime} icon={path} uri={uri}",
                 icon::SIZE
             );
             let label = font.as_ref().map(|font| {
-                let label = label::render(font, &entry.name, self.scale);
+                let label = label::render(font, name, self.scale);
                 let (lx, ly) = (x + icon::LABEL_OFFSET.0, y + icon::LABEL_OFFSET.1);
                 println!(
-                    "label x={lx} y={ly} w={} h={} lines={} elided={} name={}",
+                    "{prefix}label x={lx} y={ly} w={} h={} lines={} elided={} name={}",
                     label::WIDTH,
                     label.height,
                     label.lines,
                     if label.elided { "yes" } else { "no" },
-                    entry.name
+                    name
                 );
                 let fill = |bytes: &mut [u8]| bytes.copy_from_slice(&label.pixels);
                 let buffer = shm_buffer(&self.shm, label.width, label.buffer_height, fill, qh)
@@ -703,23 +809,27 @@ impl State {
             self.icons.push(icon::DesktopIcon::new(
                 &self.subcompositor,
                 self.viewporter.as_ref(),
-                surface,
+                self.layer.wl_surface(),
                 entry,
                 cell,
                 grid,
-                buffer,
+                &buffer,
                 label,
                 uri,
                 qh,
             ));
         }
-        let made = self.rasters.values().filter(|(_, b)| b.is_some()).count();
+        let made = self
+            .rasters
+            .iter()
+            .filter(|(mime, (_, b))| mime.contains('/') && b.is_some())
+            .count();
         let labels = self
             .icons
             .iter()
-            .filter(|icon| icon.label.is_some())
+            .filter(|icon| icon.entry.file().is_some() && icon.label.is_some())
             .count();
-        println!("icons={} rasters={made} labels={labels}", self.icons.len());
+        println!("icons={files} rasters={made} labels={labels}");
         self.save_positions();
     }
 
@@ -813,16 +923,25 @@ impl State {
     /// new positions (the column gaps follow the width), then saves the cells.
     fn relayout(&mut self) {
         let grid = self.grid();
-        let (inside, outside): (Vec<_>, Vec<_>) = self
-            .icons
-            .iter_mut()
-            .partition(|icon| grid.contains(icon.cell));
-        let taken: HashSet<positions::Cell> = inside.iter().map(|icon| icon.cell).collect();
-        let names: Vec<&str> = outside.iter().map(|i| i.entry.name.as_str()).collect();
-        let cells = positions::place(&names, &HashMap::new(), &taken, grid.columns, grid.rows);
-        for icon in inside {
-            icon.move_to(icon.cell, grid);
+        let mut taken = HashSet::new();
+        let mut outside = Vec::new();
+        for icon in &mut self.icons {
+            let cell = icon
+                .entry
+                .default_cell(grid)
+                .filter(|_| !self.saved.contains_key(icon.entry.position_key()))
+                .unwrap_or(icon.cell);
+            if grid.contains(cell) && taken.insert(cell) {
+                icon.move_to(cell, grid);
+            } else {
+                outside.push(icon);
+            }
         }
+        let names: Vec<_> = outside
+            .iter()
+            .map(|icon| icon.entry.position_key())
+            .collect();
+        let cells = positions::place(&names, &HashMap::new(), &taken, grid.columns, grid.rows);
         for (icon, cell) in outside.into_iter().zip(cells) {
             icon.move_to(cell, grid);
             let (x, y) = icon.position;
@@ -834,12 +953,22 @@ impl State {
     /// Saves the cells of all icons when they differ from `saved`; never with `--probe`. An
     /// empty icon list (a failed list or a missing folder) keeps the file.
     fn save_positions(&mut self) {
-        if self.icons.is_empty() {
-            return;
+        let grid = self.grid();
+        let mut cells = HashMap::new();
+        // Keep hidden shortcuts and positions from a missing or empty desktop folder.
+        let empty = !self.icons.iter().any(|icon| icon.entry.file().is_some());
+        for (key, &cell) in &self.saved {
+            if empty || key.starts_with('/') {
+                cells.insert(key.clone(), cell);
+            }
         }
-        let cells: HashMap<String, positions::Cell> = (self.icons.iter())
-            .map(|icon| (icon.entry.name.clone(), icon.cell))
-            .collect();
+        for icon in &self.icons {
+            if icon.entry.default_cell(grid) != Some(icon.cell)
+                || self.saved.contains_key(icon.entry.position_key())
+            {
+                cells.insert(icon.entry.position_key().to_owned(), icon.cell);
+            }
+        }
         if cells == self.saved {
             return;
         }

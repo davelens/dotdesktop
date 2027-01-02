@@ -1,4 +1,4 @@
-//! Saved grid cells, keyed by file name (the lossy UTF-8 `Entry::name`). The file has one line
+//! Saved grid cells, keyed by file name or a slash-prefixed system icon key. The file has one line
 //! per icon, `<column> <row> <name>`, sorted by cell; in the name `\` is `\\` and a newline is
 //! `\n`. New entries take their saved cell when it is free and inside the grid, then (second pass)
 //! the first free cell in column-major order, so an unsaved name cannot take a later name's cell.

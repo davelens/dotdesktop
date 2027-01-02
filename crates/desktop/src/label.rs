@@ -293,23 +293,86 @@ pub fn render_menu(
             );
         }
     }
-    let b = scaled(1, scale).max(1) as usize;
     // The hovered row's physical rows, between the borders.
     let hover = hovered.map(|r| {
         let top = 1 + menu::ITEM_H as u32 * r as u32;
         scaled(top, scale) as usize..scaled(top + menu::ITEM_H as u32, scale) as usize
     });
+    panel(w, h, coverage, theme, scale, |_, y| {
+        if hover.as_ref().is_some_and(|rows| rows.contains(&y)) {
+            theme.menu_hover
+        } else {
+            theme.menu_bg
+        }
+    })
+}
+
+pub fn render_confirmation(
+    font: &FontRef,
+    labels: &[&str],
+    scale: u32,
+    theme: &Theme,
+    hovered: Option<usize>,
+) -> Vec<u8> {
+    let px = |v: i32| scaled(v as u32, scale) as usize;
+    let (w, h) = (px(menu::DIALOG.0), px(menu::DIALOG.1));
+    let mut coverage = vec![0f32; w * h];
+    let (_, font) = fonts(font, scale);
+    let mut center = |s: &str, x: usize, y: usize| {
+        let left = x as f32 - advance(&font, s.chars()) / 2.0;
+        let baseline = y as f32 + (font.ascent() + font.descent()) / 2.0;
+        draw_line(
+            &font,
+            s.chars(),
+            (left.round(), baseline.round()),
+            w,
+            &mut coverage,
+        );
+    };
+    center("Empty Trash?", w / 2, px(23));
+    center("Permanently delete all items", w / 2, px(48));
+    center("in your home trash?", w / 2, px(66));
+    let top = px(menu::BUTTON_Y.start);
+    let bottom = px(menu::BUTTON_Y.end);
+    let buttons = menu::BUTTONS.map(|(l, r)| (px(l), px(r)));
+    for ((left, right), label) in buttons.iter().zip(labels) {
+        center(label, (left + right) / 2, (top + bottom) / 2);
+    }
+    let b = px(1).max(1);
+    panel(w, h, coverage, theme, scale, |x, y| {
+        if (top..bottom).contains(&y) {
+            for (i, (left, right)) in buttons.iter().copied().enumerate() {
+                if (left..right).contains(&x) {
+                    if x < left + b || x >= right - b || y < top + b || y >= bottom - b {
+                        return theme.menu_border;
+                    }
+                    if hovered == Some(i) {
+                        return theme.menu_hover;
+                    }
+                }
+            }
+        }
+        theme.menu_bg
+    })
+}
+
+fn panel(
+    w: usize,
+    h: usize,
+    coverage: Vec<f32>,
+    theme: &Theme,
+    scale: u32,
+    background: impl Fn(usize, usize) -> u32,
+) -> Vec<u8> {
+    let b = scaled(1, scale).max(1) as usize;
     let (border, text) = (bgra(theme.menu_border), bgra(theme.menu_text));
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
-        let bg = match &hover {
-            Some(rows) if rows.contains(&y) => bgra(theme.menu_hover),
-            _ => bgra(theme.menu_bg),
-        };
         for x in 0..w {
             if x < b || y < b || x >= w - b || y >= h - b {
                 pixels.extend_from_slice(&border);
             } else {
+                let bg = bgra(background(x, y));
                 let c = coverage[y * w + x];
                 let mix =
                     |i: usize| (bg[i] as f32 + (text[i] as f32 - bg[i] as f32) * c).round() as u8;

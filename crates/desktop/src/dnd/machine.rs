@@ -5,6 +5,9 @@
 use fileops::{Registry, Transfer};
 use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction;
 
+/// Local arrangement has no data payload and cannot be accepted as a file transfer.
+pub const ICONS: &str = "application/x-dotdesktop-icons";
+
 #[derive(Debug, PartialEq)]
 pub enum DndEvent {
     /// `formats`: the known formats of the offer, empty for a rejected offer.
@@ -79,7 +82,11 @@ impl Core {
         pos: (i32, i32),
         own: bool,
     ) -> (Option<&'static str>, DndEvent) {
-        let formats = self.registry.known(mimes);
+        let formats = if own && mimes.iter().any(|mime| mime == ICONS) {
+            vec![ICONS]
+        } else {
+            self.registry.known(mimes)
+        };
         let format = formats.first().copied();
         self.incoming = Some(Incoming {
             format,
@@ -182,6 +189,17 @@ mod tests {
         "text/plain;charset=utf-8",
         "text/uri-list",
     ];
+
+    #[test]
+    fn only_own_drag_can_arrange_system_icons() {
+        let formats = mimes(&[super::ICONS]);
+        for own in [false, true] {
+            let mut core = core();
+            let (format, _) = core.enter(&formats, DndAction::Move, (0, 0), own);
+            assert_eq!(format, own.then_some(super::ICONS));
+            assert_eq!(core.drop((0, 0)).is_some(), own);
+        }
+    }
 
     #[test]
     fn enter_accepts_known_format() {

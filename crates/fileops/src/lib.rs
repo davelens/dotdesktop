@@ -21,7 +21,7 @@ pub use icons::IconTheme;
 pub use mime::MimeDb;
 pub use rename::rename;
 pub use transfer::{GnomeCopiedFiles, Intent, Registry, Transfer, TransferFormat, UriList};
-pub use trash::{home_trash, restore, trash};
+pub use trash::{empty_trash, home_trash, restore, trash};
 pub use uri::{file_path, file_uri};
 pub use watch::Watch;
 pub use xdg::{config_dirs, current_desktops, data_dirs, data_home, icon_dirs, state_home};

@@ -264,11 +264,15 @@ sed 's/^/smoke: probe: /' "$tmp/probe.log"
 # user-dirs.dirs); a missing --path folder is not made.
 for run in default1 default2 missing; do
   args=(--probe)
+  [[ $run == default1 ]] && args+=(--hide-trash)
+  [[ $run == default2 ]] && args+=(--hide-my-computer)
   [[ $run == missing ]] && args+=(--path "$tmp/missing")
   status=0
   timeout 10 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS=/usr/share "$bin" "${args[@]}" >"$tmp/$run.log" 2>&1 || status=$?
   [[ $status -eq 0 ]] || fail "default folder: $run exit $status"
 done
+[[ $(grep -c '^system icon ' "$tmp/default1.log") == 1 ]] && grep -q '^system icon .* uri=file:///$' "$tmp/default1.log" || fail "hide trash"
+[[ $(grep -c '^system icon ' "$tmp/default2.log") == 1 ]] && grep -q '^system icon .* uri=trash:///$' "$tmp/default2.log" || fail "hide computer"
 [[ -d $tmp/home/Desktop ]] || fail "default folder: no $tmp/home/Desktop"
 grep -qxF "desktop created dir=$tmp/home/Desktop" "$tmp/default1.log" || fail "default folder: no 'desktop created' line"
 ! grep -q '^warning: desktop folder' "$tmp/default1.log" || fail "default folder: a 'warning: desktop folder' line"
@@ -745,6 +749,14 @@ if [[ $bus == yes ]]; then
     fail "folder: not one 'fm1 ShowFolders' line"
   echo "smoke: open folder ok"
   expected+=("open uri=$folder_uri kind=folder dbus=org.freedesktop.FileManager1.ShowFolders")
+
+  for shortcut in computer trash; do
+    if [[ $shortcut == computer ]]; then y=490 uri=file:///; else y=600 uri=trash:///; fi
+    timeout 10 "$client" --click 1210 "$y" 50 >"$tmp/client-$shortcut.log" 2>&1 || fail "$shortcut: client failed"
+    after "$mark" "^open uri=$uri kind=folder " || fail "$shortcut: no open"
+    grep -qxF "fm1 ShowFolders uris=$uri startup_id=" "$tmp/fm1.log" || fail "$shortcut: wrong location"
+    expected+=("open uri=$uri kind=folder dbus=org.freedesktop.FileManager1.ShowFolders")
+  done
 
   kill -TERM "$fm1_pid"
   wait "$fm1_pid" || true
@@ -1483,6 +1495,8 @@ in_order "$mark" "select uri=$tdir_uri" "selected=1" "select uri=$t1_uri" "selec
 logged "$mark" "trash uri=$tdir_uri to=file://$trash/files/t%20dir" \
   "trash uri=$t1_uri to=file://$trash/files/t1.txt"
 trash_done "trash"
+after "$mark" '^trash icon=user-trash-full$' || fail "trash did not fill"
+pixels 1216 588 94caff
 logged "$mark" "remove uri=$tdir_uri" "remove uri=$t1_uri"
 [[ ! -e $tmp/desktop/t1.txt && ! -e "$tmp/desktop/t dir" ]] || fail "trash: a source is left"
 [[ $(cat "$trash/files/t1.txt") == t1 ]] || fail "trash: files/t1.txt differs"
@@ -1865,6 +1879,57 @@ echo "smoke: menu new text file ok"
 tail -n +$((menu_mark + 1)) "$tmp/run.log" | grep -nE '^(keyboard (enter|leave)|menu (open|close))' |
   sed 's/^/smoke: focus: /'
 
+keys computer 1 rclick:1210:490
+menu_shown "My computer"
+after "$mark" '^menu open kind=computer .* items=open$' || fail "computer menu"
+keys computer-close 1 escape
+keys trash-menu 1 rclick:1210:600
+menu_shown "Trash"
+if [[ $labels -gt 0 ]]; then
+  after "$mark" '^menu open kind=trash .* items=open,empty-trash$' || fail "trash menu"
+  keys empty-cancel 1 click:1150:643
+  after "$mark" '^menu configure x=460 y=294 w=360 h=132$' || fail "no centered confirmation"
+  keys no 1 click:550:398
+  after "$mark" '^menu activate item=cancel$' || fail "cancel empty trash"
+  [[ -f $trash/files/m2.txt ]] || fail "cancel removed trash"
+  keys trash-again 1 rclick:1210:600
+  menu_shown "Trash"
+  keys empty 1 click:1150:643
+  after "$mark" '^menu activate item=empty-trash$' || fail "empty confirmation"
+  [[ -f $trash/files/m2.txt ]] || fail "emptied without confirmation"
+  after "$mark" '^menu configure x=460 y=294 w=360 h=132$' || fail "no confirmation"
+  keys confirm 1 click:730:398
+  after "$mark" '^trash emptied$' || fail "empty trash"
+  after "$mark" '^trash icon=user-trash$' || fail "trash did not empty"
+  pixels 1216 588 dbe4ed
+  mark=$(wc -l <"$tmp/run.log")
+  touch "$trash/files/.external"
+  after "$mark" '^trash icon=user-trash-full$' || fail "external trash addition"
+  mark=$(wc -l <"$tmp/run.log")
+  rm "$trash/files/.external"
+  after "$mark" '^trash icon=user-trash$' || fail "external trash removal"
+  [[ ! -e $trash/files/m2.txt && ! -e $trash/info/m2.txt.trashinfo ]] || fail "trash not empty"
+else
+  keys trash-close 1 escape
+fi
+echo "smoke: system icons ok"
+
+band_start computer 300 1216 496 1190 496 928 166
+own_done computer
+logged "$mark" "move uri=file:/// x=896 y=134" "dnd enter mimes=application/x-dotdesktop-icons source_actions=move"
+band_start trash 300 1216 606 1190 606 928 276
+own_done trash
+logged "$mark" "move uri=trash:/// x=896 y=244"
+keys system-select 1 ctrl+click:928:166
+band_start system-group 300 928 166 948 166 1024 166
+own_done system-group
+logged "$mark" "move uri=file:/// x=992 y=134" "move uri=trash:/// x=992 y=244"
+keys system-undo 1 ctrl+z
+after "$mark" '^undo arrange uri=trash:/// x=896 y=244$' || fail "undo system move"
+keys system-redo 1 ctrl+shift+z
+after "$mark" '^redo arrange uri=trash:/// x=992 y=244$' || fail "redo system move"
+echo "smoke: move system icons ok"
+
 echo "smoke: rss_kb=$(awk '/^VmRSS:/ { print $2 }' "/proc/$desk_pid/status")"
 kill -TERM "$desk_pid"
 status=0
@@ -1873,11 +1938,14 @@ desk_pid=
 [[ $status -eq 0 ]] || fail "exit $status after SIGTERM"
 
 # Restart: d.txt comes while no desktop runs; saved names get their cells, d.txt the first free.
-touch "$tmp/desktop/d.txt"
+touch "$tmp/desktop/d.txt" "$trash/files/.startup"
 env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run2.log" '^configured ' || fail "restart: no configure"
-before_configured "$tmp/run2.log" "positions path=$pos_file loaded=7" "positions saved=8"
+before_configured "$tmp/run2.log" "positions path=$pos_file loaded=9" "positions saved=10"
+grep -q '^system icon x=992 y=134 .* uri=file:///$' "$tmp/run2.log" || fail "computer position"
+grep -q '^system icon x=992 y=244 .* mime=user-trash-full .* uri=trash:///$' "$tmp/run2.log" || fail "full trash on restart"
+rm "$trash/files/.startup"
 txt="size=64 mime=text/plain icon=$text_icon"
 qqq="size=64 mime=application/octet-stream icon=none"
 if [[ $labels -gt 0 ]]; then
@@ -1903,7 +1971,7 @@ expected+=(
 actual=$(grep -E '^(icon |icons=)' "$tmp/run2.log" || true)
 [[ $actual == "$(printf '%s\n' "${expected[@]}")" ]] || fail "restart lines differ: $actual"
 expect_positions "0 0 $first" "0 1 Folder" "0 2 d.txt" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" \
-  "4 1 three.txt" "6 4 dir"
+  "4 1 three.txt" "6 4 dir" "10 1 /computer" "10 2 /trash"
 pixels 64 386 3584e4 64 606 26a269 64 276 26a269 448 166 26a269 640 386 000000
 sed -n 's/^\(icon\|icons=\|positions\)/smoke: run: &/p' "$tmp/run2.log"
 kill -TERM "$desk_pid"

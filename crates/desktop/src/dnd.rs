@@ -70,6 +70,7 @@ pub struct Dnd {
     source: Option<(DragSource, Transfer, Option<DragIcon>)>,
     /// The pressed icon of the last outgoing drag: an own drop puts it under the pointer.
     anchor: Option<String>,
+    arranging: bool,
     /// The left press that a motion past the threshold turns into a drag.
     press: Option<Press>,
     /// The left press on the empty desktop: a motion past the threshold starts the rubber band.
@@ -111,6 +112,7 @@ impl Dnd {
             core: Core::new(Registry::default()),
             source: None,
             anchor: None,
+            arranging: false,
             press: None,
             band: None,
             last_press: None,
@@ -157,6 +159,10 @@ impl State {
             .as_ref()
             .and_then(|dnd| dnd.source.as_ref())
             .map_or(&[], |(_, transfer, _)| &transfer.uris)
+    }
+
+    pub fn arranging(&self) -> bool {
+        self.dnd.as_ref().is_some_and(|dnd| dnd.arranging)
     }
 
     /// The pressed icon of the last outgoing drag.
@@ -357,6 +363,15 @@ impl DataDeviceHandler for State {
         let Some(dropped) = self.dnd().core.drop(pos) else {
             return;
         };
+        if dropped.mime == machine::ICONS {
+            if self.arranging() {
+                let uris = self.dragged().to_vec();
+                self.move_icons(&uris, pos);
+                offer.finish();
+            }
+            offer.destroy();
+            return;
+        }
         let pipe = match offer.receive(dropped.mime.into()) {
             Ok(pipe) => pipe,
             Err(e) => {
@@ -429,8 +444,10 @@ impl State {
             (None, Some((serial, uris))) if *serial == offer.serial => uris,
             _ => &[],
         };
-        let dest = target.map_or(self.desktop.as_path(), |i| &self.icons[i].entry.path);
-        let preferred = match fileops::same_filesystem(sources, dest) {
+        let dest = target.map_or(self.desktop.as_path(), |i| {
+            &self.icons[i].entry.file().expect("folder target").path
+        });
+        let preferred = match dnd.arranging || fileops::same_filesystem(sources, dest) {
             true => DndAction::Move,
             false => DndAction::Copy,
         };
@@ -897,7 +914,12 @@ impl PointerHandler for State {
                             });
                             (DragIcon { surface, viewport }, i.buffer.clone(), hotspot)
                         });
-                    self.dnd().start_drag(qh, pointer, press, uris, icon);
+                    let arranging = self
+                        .icons
+                        .iter()
+                        .any(|i| i.entry.file().is_none() && uris.contains(&i.uri));
+                    self.dnd()
+                        .start_drag(qh, pointer, press, uris, icon, arranging);
                 }
                 _ => {}
             }
@@ -932,6 +954,7 @@ impl Dnd {
         press: Press,
         uris: Vec<String>,
         icon: Option<(DragIcon, WlBuffer, (i32, i32))>,
+        arranging: bool,
     ) {
         let device = self
             .devices
@@ -944,11 +967,18 @@ impl Dnd {
             return;
         };
         // The actions are set only here: `DragSource::set_actions` sends the request twice.
-        let source = self.manager.create_drag_and_drop_source(
-            qh,
-            self.core.registry().mimes(),
-            DndAction::Copy | DndAction::Move,
-        );
+        self.arranging = arranging;
+        let (formats, actions) = if arranging {
+            (vec![machine::ICONS], DndAction::Move)
+        } else {
+            (
+                self.core.registry().mimes(),
+                DndAction::Copy | DndAction::Move,
+            )
+        };
+        let source = self
+            .manager
+            .create_drag_and_drop_source(qh, formats, actions);
         // The origin must be the pressed surface: it holds the implicit grab.
         source.start_drag(
             device,
@@ -1012,6 +1042,7 @@ impl Dnd {
 
     /// Ends the outgoing drag: destroys its source and drag icon surface.
     fn end_source(&mut self) {
+        self.arranging = false;
         if let Some((_, _, Some(icon))) = self.source.take() {
             icon.destroy();
         }
@@ -1044,7 +1075,7 @@ impl State {
         qh: &QueueHandle<State>,
     ) {
         let uris: Vec<String> = (self.icons.iter())
-            .filter(|icon| icon.selected())
+            .filter(|icon| icon.selected() && icon.entry.file().is_some())
             .map(|icon| icon.uri.clone())
             .collect();
         if uris.is_empty() {
@@ -1094,7 +1125,10 @@ impl DataSourceHandler for State {
     ) {
         let dnd = self.dnd();
         let clipboard = dnd.clipboard.as_ref().filter(|(s, _)| s.inner() == source);
-        let drag = dnd.source.as_ref().filter(|(s, _, _)| s.inner() == source);
+        let drag = dnd
+            .source
+            .as_ref()
+            .filter(|(s, _, _)| !dnd.arranging && s.inner() == source);
         let (prefix, registry, transfer) = match (clipboard, drag) {
             (Some((_, transfer)), _) => ("clipboard", &dnd.clipboard_formats, transfer),
             (None, Some((_, transfer, _))) => ("dnd source", dnd.core.registry(), transfer),

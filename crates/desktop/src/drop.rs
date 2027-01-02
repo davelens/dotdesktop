@@ -25,14 +25,19 @@ impl State {
         let cell = self.grid().cell_at(pos);
         self.icons.iter().position(|icon| {
             icon.cell == cell
-                && icon.entry.kind == fileops::Kind::Folder
+                && icon
+                    .entry
+                    .file()
+                    .is_some_and(|e| e.kind == fileops::Kind::Folder)
                 && !skip.contains(&icon.uri)
         })
     }
 
     /// Highlights the folder icon under `pos` as the drop target; `None` removes the highlight.
     pub fn drop_hover(&mut self, pos: Option<(i32, i32)>, qh: &QueueHandle<State>) {
-        let target = pos.and_then(|p| self.drop_folder(p, self.dragged()));
+        let target = pos
+            .filter(|_| !self.arranging())
+            .and_then(|p| self.drop_folder(p, self.dragged()));
         if let Some(pos) = pos {
             self.drop_prefer(pos, target);
         }
@@ -77,7 +82,12 @@ impl State {
             return self.move_icons(uris, pos);
         }
         let dest = match folder {
-            Some(i) => self.icons[i].entry.path.clone(),
+            Some(i) => self.icons[i]
+                .entry
+                .file()
+                .expect("folder target")
+                .path
+                .clone(),
             None => self.desktop.clone(),
         };
         let taken: HashSet<positions::Cell> = self.icons.iter().map(|icon| icon.cell).collect();
@@ -177,7 +187,7 @@ impl State {
     pub fn trash_selected(&mut self) {
         let selected: Vec<_> = (self.icons.iter())
             .filter(|icon| icon.selected())
-            .map(|icon| (icon.entry.path.clone(), icon.uri.clone(), icon.cell))
+            .filter_map(|icon| Some((icon.entry.file()?.path.clone(), icon.uri.clone(), icon.cell)))
             .collect();
         if selected.is_empty() {
             return println!("trash skip selected=0");
@@ -233,7 +243,7 @@ fn transfer_one(
 impl State {
     /// No file operation: the icons of `uris` keep their offsets to the dragged icon, which goes
     /// to the cell under `pos`; nothing moves when one would leave the grid.
-    fn move_icons(&mut self, uris: &[String], pos: (i32, i32)) {
+    pub fn move_icons(&mut self, uris: &[String], pos: (i32, i32)) {
         let grid = self.grid();
         let icons: Vec<(positions::Cell, bool)> = (self.icons.iter())
             .map(|icon| (icon.cell, uris.contains(&icon.uri)))
@@ -253,7 +263,7 @@ impl State {
         let mut before = Vec::new();
         for (icon, cell) in self.icons.iter_mut().zip(cells) {
             if icon.cell != cell {
-                before.push((icon.entry.name.clone(), icon.cell));
+                before.push((icon.entry.position_key().to_owned(), icon.cell));
                 icon.move_to(cell, grid);
                 let (x, y) = icon.position;
                 println!("move uri={} x={x} y={y}", icon.uri);

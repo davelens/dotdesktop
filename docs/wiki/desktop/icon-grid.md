@@ -19,9 +19,21 @@ Where icons sit: a grid of cells inside the output with equal left and right mar
 - `Grid::cell_at(pos)` clamps to the grid; a gap belongs to the column on its left. `Grid::position(cell)` gives the icon square's top-left corner.
 - The grid is column-major: a column fills top to bottom, then the next column.
 
+## System icons
+
+By default, My computer and Trash occupy the last two cells in the right column, above one another. Each has a separate [start-up flag](startup.md). Drag either icon or a selection to move it. [Undo and redo](undo.md) work as for other icons. An icon without a saved position follows the lower-right corner on resize if its cell is free.
+
+These icons are not desktop files (`icon::Item`). Moved icons use `/computer` and `/trash` as position keys. A file name cannot contain `/`. Hiding an icon keeps its saved position. Ctrl+A selects only files and folders. Rename, copy, cut and Delete do not act on system icons. Double-click or Enter opens the filesystem root (`file:///`) or the file manager's trash view (`trash:///`) through `FileManager1.ShowFolders`. See [Empty Trash](context-menu.md#empty-trash).
+
+### Trash contents
+
+Trash shows `user-trash-full` when the home trash contains at least one entry and `user-trash` otherwise. Built-in images cover themes without these icons. Hidden items and broken links in `Trash/files` count. Metadata alone and trash on other drives do not count.
+
+`State::refresh_trash` checks at start-up and on inotify events, including changes by other programs. It replaces only the icon buffer, so the position and selection stay. `--hide-trash` disables the watch.
+
 ## Saved positions
 
-- File: `$XDG_STATE_HOME/dotdesktop/positions` (or `~/.local/state/…`). One line per icon: `<column> <row> <name>`, sorted by cell; `\\` and `\n` escape the name. Written atomically (temp file + rename) when the cells change, never with `--probe`; an empty icon list keeps the file.
+- File: `$XDG_STATE_HOME/dotdesktop/positions` (or `~/.local/state/…`). One line per desktop folder entry or moved system icon: `<column> <row> <name>`, sorted by cell; `\\` and `\n` escape the name. Written atomically (temp file + rename) when the cells change, never with `--probe`; an empty icon list keeps the file.
 - `positions::place`: a new entry takes its saved cell when it is inside the grid and free; the others then take the first free cells, column-major. A saved cell outside the grid falls back to a free cell.
 - Only a full grid puts further icons in columns right of the output (shortcut comment in `place`).
 - Drops of new files take the free cells from the cell under the drop, wrap to column 0 and only then pass the last column (`positions::cells_from`).

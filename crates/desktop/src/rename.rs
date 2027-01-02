@@ -198,7 +198,11 @@ impl State {
         });
         self.sync(entries, qh);
         self.layer.commit();
-        if let Some(i) = self.icons.iter().position(|icon| icon.entry.path == path) {
+        if let Some(i) = self
+            .icons
+            .iter()
+            .position(|icon| icon.entry.file().is_some_and(|e| e.path == path))
+        {
             self.apply_changes(press_changes(&self.selection(), Some(i)), qh);
             self.cursor = Some(self.icons[i].uri.clone());
             self.rename_start(true, qh);
@@ -217,6 +221,9 @@ impl State {
             return;
         };
         let icon = &self.icons[i];
+        let Some(entry) = icon.entry.file() else {
+            return;
+        };
         let (Some(_), Some(path)) = (&icon.label, &self.font) else {
             eprintln!("warning: rename: no font");
             return;
@@ -229,8 +236,8 @@ impl State {
             return eprintln!("warning: font {}: {e}", path.display());
         }
         let text = match select_stem {
-            true => Text::stem_selected(&icon.entry.name, icon.entry.kind == fileops::Kind::Folder),
-            false => Text::new(&icon.entry.name),
+            true => Text::stem_selected(&entry.name, entry.kind == fileops::Kind::Folder),
+            false => Text::new(&entry.name),
         };
         let select =
             (text.selection()).map_or(String::new(), |r| format!(" select={}..{}", r.start, r.end));
@@ -256,20 +263,21 @@ impl State {
         let Some(icon) = self.icons.iter().find(|icon| icon.uri == edit.uri) else {
             return self.rename_cancel();
         };
+        let entry = icon.entry.file().expect("only files can be renamed");
         match action {
             EditAction::Cancel => self.rename_cancel(),
             EditAction::Commit => {
                 let text = edit.text.string();
-                if text == icon.entry.name {
+                if text == entry.name {
                     return self.rename_cancel();
                 }
-                let new_path = match fileops::rename(&icon.entry.path, &text) {
+                let new_path = match fileops::rename(&entry.path, &text) {
                     Ok(new_path) => new_path,
                     Err(e) => return eprintln!("warning: rename {} to {text}: {e}", edit.uri),
                 };
                 let undo = Op::Move(vec![(
                     new_path.clone(),
-                    icon.entry.path.clone(),
+                    entry.path.clone(),
                     Some(icon.cell),
                 )]);
                 println!(
@@ -280,7 +288,7 @@ impl State {
                 // The new name gets the old name's cell; the old name stays in `saved`, so the
                 // map that `sync` builds differs and is written.
                 if let (Some(&cell), Some(name)) =
-                    (self.saved.get(&icon.entry.name), new_path.file_name())
+                    (self.saved.get(&entry.name), new_path.file_name())
                 {
                     self.saved.insert(name.to_string_lossy().into_owned(), cell);
                 }
@@ -294,7 +302,11 @@ impl State {
                 self.sync(entries, qh);
                 self.layer.commit();
                 // None for a hidden name (a leading '.').
-                if let Some(i) = self.icons.iter().position(|i| i.entry.path == new_path) {
+                if let Some(i) = self
+                    .icons
+                    .iter()
+                    .position(|i| i.entry.file().is_some_and(|e| e.path == new_path))
+                {
                     self.apply_changes(press_changes(&self.selection(), Some(i)), qh);
                     self.cursor = Some(self.icons[i].uri.clone());
                 }

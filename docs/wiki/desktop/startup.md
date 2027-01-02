@@ -12,6 +12,8 @@ What `dotdesktop` does from launch to its event loop, and how it ends.
 |---|---|
 | `--path <folder>` | Desktop folder to show. A missing folder is not made (warning). |
 | `--output <name>` | Put the desktop on the `wl_output` with that name; see [Outputs](outputs.md). |
+| `--hide-my-computer` | Hide [My computer](icon-grid.md#system-icons). |
+| `--hide-trash` | Hide [Trash](icon-grid.md#system-icons). Delete still moves files to the home trash. |
 | `--version` | Print `dotdesktop <version>` (`CARGO_PKG_VERSION`) and exit 0. |
 | `--probe` | Test mode: exit after the first configure and never write the positions file. |
 

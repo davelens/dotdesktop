@@ -27,8 +27,43 @@ const ICON_Y: i32 = 8;
 /// Top-left corner of the label relative to the icon square.
 pub const LABEL_OFFSET: (i32, i32) = (-ICON_X, SIZE as i32 + 4);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Item {
+    File(fileops::Entry),
+    Computer,
+    Trash,
+}
+
+impl Item {
+    pub fn file(&self) -> Option<&fileops::Entry> {
+        match self {
+            Self::File(entry) => Some(entry),
+            _ => None,
+        }
+    }
+
+    // A slash cannot occur in a desktop file name.
+    pub fn position_key(&self) -> &str {
+        match self {
+            Self::File(entry) => &entry.name,
+            Self::Computer => "/computer",
+            Self::Trash => "/trash",
+        }
+    }
+
+    pub fn default_cell(&self, grid: Grid) -> Option<Cell> {
+        let last = grid.columns - 1;
+        match self {
+            Self::File(_) => None,
+            Self::Computer if grid.rows > 1 => Some((last, grid.rows - 2)),
+            Self::Computer => Some((last.saturating_sub(1), 0)),
+            Self::Trash => Some((last, grid.rows - 1)),
+        }
+    }
+}
+
 pub struct DesktopIcon {
-    pub entry: fileops::Entry,
+    pub entry: Item,
     pub cell: Cell,
     pub position: (i32, i32),
     pub surface: WlSurface,
@@ -110,7 +145,7 @@ impl DesktopIcon {
         subcompositor: &SubcompositorState,
         viewporter: Option<&WpViewporter>,
         parent: &WlSurface,
-        entry: fileops::Entry,
+        entry: Item,
         cell: Cell,
         grid: Grid,
         buffer: &WlBuffer,
@@ -372,6 +407,25 @@ mod tests {
     use crate::select::Rect;
 
     const WIDTHS: [u32; 8] = [100, 200, 1280, 1366, 1916, 1920, 2560, 3840];
+
+    #[test]
+    fn shortcut_positions_do_not_share_file_names() {
+        use super::Item;
+        let grid = Grid::new(1280, 720);
+        for (item, name, cell) in [
+            (Item::Computer, "My computer", (12, 4)),
+            (Item::Trash, "Trash", (12, 5)),
+        ] {
+            let file = Item::File(fileops::Entry {
+                name: name.into(),
+                path: name.into(),
+                kind: fileops::Kind::File,
+            });
+            assert_eq!(item.default_cell(grid), Some(cell));
+            assert_ne!(file.position_key(), item.position_key());
+            assert!(item.position_key().contains('/'));
+        }
+    }
 
     #[test]
     fn band_touches_label_only() {

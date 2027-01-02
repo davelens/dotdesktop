@@ -37,6 +37,9 @@ pub enum KeyAction {
     Cut,
     Paste,
     Trash,
+    EmptyTrash,
+    ConfirmEmpty,
+    Cancel,
     NewFolder,
     NewTextFile,
     Undo,
@@ -59,6 +62,9 @@ impl KeyAction {
             KeyAction::Cut => "cut",
             KeyAction::Paste => "paste",
             KeyAction::Trash => "trash",
+            KeyAction::EmptyTrash => "empty-trash",
+            KeyAction::ConfirmEmpty => "confirm-empty",
+            KeyAction::Cancel => "cancel",
             KeyAction::NewFolder => "new-folder",
             KeyAction::NewTextFile => "new-text-file",
             KeyAction::Undo => "undo",
@@ -110,7 +116,11 @@ impl State {
             }
             KeyAction::Clear => return self.apply_changes(press_changes(&selected, None), qh),
             KeyAction::SelectAll => {
-                let all = vec![true; selected.len()];
+                let all: Vec<_> = self
+                    .icons
+                    .iter()
+                    .map(|icon| icon.entry.file().is_some())
+                    .collect();
                 return self.apply_changes(band_changes(&selected, &all), qh);
             }
             KeyAction::Rename => return self.rename_start(false, qh),
@@ -118,6 +128,7 @@ impl State {
             KeyAction::Cut => return self.clipboard_set(Intent::Cut, seat, serial, qh),
             KeyAction::Paste => return self.paste(seat, serial, None, qh),
             KeyAction::Trash => return self.trash_selected(),
+            KeyAction::EmptyTrash | KeyAction::ConfirmEmpty | KeyAction::Cancel => return,
             KeyAction::NewFolder | KeyAction::NewTextFile => {
                 return self.new_entry(action, None, qh);
             }

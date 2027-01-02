@@ -24,8 +24,40 @@ pub fn load(path: &Path, size: u32, tint_rgb: Option<u32>) -> Option<Vec<u8>> {
     }
 }
 
+/// Keep both shortcuts recognizable even without an installed icon theme.
+pub fn builtin(name: &str, size: u32) -> Option<Vec<u8>> {
+    let shape = match name {
+        "computer" => {
+            r##"<path fill="#bac5d2" d="M25 42h14v12h10v5H15v-5h10z"/><rect x="2" y="6" width="60" height="41" rx="5" fill="#334155"/><path fill="#58adf5" d="M6 10h52v32H6z"/>"##
+        }
+        "user-trash-full" => {
+            r##"<g stroke="#64748b" stroke-width="2">
+              <path fill="#fff" d="M10 23 6 9l13-5 10 17zM33 20l5-17 18 6-7 17z"/>
+              <path fill="#94caff" d="m19 21 5-18 17 6-3 15z"/>
+              <path fill="#dbe4ed" d="M11 20h42l-4 39H15zM7 17h50v6H7z"/>
+              <path stroke-width="4" d="M22 28l2 24m8-24v24m10-24-2 24"/>
+            </g>"##
+        }
+        "user-trash" => {
+            r##"<path fill="#dbe4ed" stroke="#64748b" stroke-width="2" d="M11 17h42l-4 42H15zM7 11h50v6H7zM24 11V5h16v6"/><path stroke="#64748b" stroke-width="4" d="M22 24l2 28m8-28v28m10-28-2 28"/>"##
+        }
+        _ => return None,
+    };
+    let svg =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">{shape}</svg>"#);
+    let pixels = render_bytes(svg.as_bytes(), Some("svg"), size).ok()?;
+    Some(rgba_to_argb8888(pixels.data()))
+}
+
 fn render(path: &Path, size: u32) -> Result<Pixmap, Box<dyn Error>> {
-    let data = fs::read(path)?;
+    render_bytes(
+        &fs::read(path)?,
+        path.extension().and_then(|e| e.to_str()),
+        size,
+    )
+}
+
+fn render_bytes(data: &[u8], extension: Option<&str>, size: u32) -> Result<Pixmap, Box<dyn Error>> {
     let mut pixmap = Pixmap::new(size, size).ok_or("icon size is zero")?;
     let side = size as f32;
     let fit = |w: f32, h: f32| {
@@ -39,10 +71,10 @@ fn render(path: &Path, size: u32) -> Result<Pixmap, Box<dyn Error>> {
             (side - h * scale) / 2.0,
         )
     };
-    match path.extension().and_then(|e| e.to_str()) {
+    match extension {
         Some("svg") => {
             let tree = usvg::Tree::from_data(
-                &data,
+                data,
                 &usvg::Options::default(),
                 &usvg::Resolvers::default(),
             )?;
@@ -50,7 +82,7 @@ fn render(path: &Path, size: u32) -> Result<Pixmap, Box<dyn Error>> {
             resvg::render(&tree, fit(s.width(), s.height()), &mut pixmap.as_mut());
         }
         Some("png") => {
-            let png = Pixmap::decode_png(&data)?;
+            let png = Pixmap::decode_png(data)?;
             let paint = PixmapPaint {
                 quality: FilterQuality::Bilinear,
                 ..PixmapPaint::default()
@@ -169,6 +201,16 @@ mod tests {
     fn centre(pixels: &[u8]) -> &[u8] {
         let i = (32 * 64 + 32) * 4;
         &pixels[i..i + 4]
+    }
+
+    #[test]
+    fn full_trash_has_visible_contents_without_a_theme() {
+        for size in [64, 96] {
+            let empty = builtin("user-trash", size).unwrap();
+            let full = builtin("user-trash-full", size).unwrap();
+            assert_eq!(full.len(), (size * size * 4) as usize);
+            assert_ne!(empty, full);
+        }
     }
 
     #[test]

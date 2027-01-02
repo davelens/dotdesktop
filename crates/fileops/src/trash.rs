@@ -39,6 +39,49 @@ pub fn home_trash(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     data_home(env).map(|d| d.join("Trash"))
 }
 
+/// Only entries in files count, including dotfiles and broken symbolic links.
+pub fn has_items(trash_dir: &Path) -> io::Result<bool> {
+    match fs::read_dir(trash_dir.join("files")) {
+        Ok(mut entries) => Ok(entries.next().transpose()?.is_some()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes home trash contents and their matching metadata. Do not follow a
+/// substituted trash directory, or remove info for a concurrent move into trash.
+pub fn empty_trash(trash_dir: &Path) -> io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
+    use std::os::fd::AsRawFd;
+
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let root = match openat(CWD, trash_dir, flags, Mode::empty()) {
+        Err(Errno::NOENT) => return Ok(()),
+        result => result?,
+    };
+    let files = match openat(&root, "files", flags, Mode::empty()) {
+        Err(Errno::NOENT) => return Ok(()),
+        result => result?,
+    };
+    let info = openat(&root, "info", flags, Mode::empty())?;
+    // Keep recursive removal relative to the directory we opened.
+    for entry in fs::read_dir(format!("/proc/self/fd/{}", files.as_raw_fd()))? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+        let mut name = entry.file_name();
+        name.push(".trashinfo");
+        match unlinkat(&info, &name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Moves `path` into `trash_dir/files` with a `.trashinfo` in `trash_dir/info`, written first
 /// with `O_EXCL`; never overwrites a trashed entry. The new path in `files` on success; on an
 /// error the entry stays where it was and no info file is left.
@@ -141,6 +184,40 @@ mod tests {
 
     use super::{deletion_date, home_trash, info_text, restore, trash, trash_name};
     use crate::{file_uri, test_util::TempDir};
+
+    #[test]
+    fn empty_home_trash_preserves_link_targets_and_other_metadata() {
+        let tmp = TempDir::new("empty-trash");
+        let dir = tmp.0.join("Trash");
+        assert!(!super::has_items(&dir).unwrap());
+        super::empty_trash(&dir).unwrap();
+        let folder = tmp.0.join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("nested"), "data").unwrap();
+        trash(&folder, &dir).unwrap();
+        let link = tmp.0.join("link");
+        std::os::unix::fs::symlink(&tmp.0, &link).unwrap();
+        trash(&link, &dir).unwrap();
+        assert!(super::has_items(&dir).unwrap());
+        fs::write(dir.join("info/pending.trashinfo"), "pending").unwrap();
+        super::empty_trash(&dir).unwrap();
+        assert_eq!(fs::read_dir(dir.join("files")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(dir.join("info")).unwrap().count(), 1);
+        assert!(dir.join("info/pending.trashinfo").exists());
+        assert!(!super::has_items(&dir).unwrap());
+    }
+
+    #[test]
+    fn empty_refuses_redirected_files_directory() {
+        let tmp = TempDir::new("empty-link");
+        fs::create_dir(tmp.0.join("info")).unwrap();
+        let outside = tmp.0.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), "data").unwrap();
+        std::os::unix::fs::symlink(&outside, tmp.0.join("files")).unwrap();
+        assert!(super::empty_trash(&tmp.0).is_err());
+        assert!(outside.join("keep").exists());
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
