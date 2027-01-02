@@ -1544,6 +1544,39 @@ rm "$tmp/desktop/t2.txt"
 trash_done "trash error"
 echo "smoke: trash error ok"
 
+# Drag a file and a folder together. The margin highlights before release.
+mkdir "$tmp/src/drop-dir"
+printf nested >"$tmp/src/drop-dir/inner"
+printf data >"$tmp/src/drop.txt"
+desktop_add "$tmp/src/drop-dir" 8
+desktop_add "$tmp/src/drop.txt" 9
+keys trash-group 1 click:64:276 ctrl+click:160:56
+band_start trash-drop 1500 64 276 84 276 1216 606
+after "$mark" '^drop target uri=trash:///$' || fail "trash drop: no target"
+pixels 1256 580 $highlight
+own_done trash-drop
+trash_done "trash drop"
+logged "$mark" "drop target none" "trash uris=2"
+pixels 1256 580 000000
+[[ $(cat "$trash/files/drop-dir/inner") == nested && $(cat "$trash/files/drop.txt") == data ]] || fail "trash drop: contents"
+keys undo-trash-drop 1 ctrl+z
+after "$mark" '^positions saved=9$' || fail "trash drop: undo"
+[[ -f $tmp/desktop/drop-dir/inner && -f $tmp/desktop/drop.txt ]] || fail "trash drop: undo files"
+keys redo-trash-drop 1 ctrl+shift+z
+trash_done "redo trash drop"
+printf external >"$tmp/src/external.txt"
+drop_client trash 1216 606 "file://$tmp/src/external.txt"
+[[ ! -e $tmp/src/external.txt && -f $trash/info/external.txt.trashinfo ]] || fail "external trash drop"
+printf keep >"$xfs/src/keep.txt"
+mark=$(wc -l <"$tmp/run.log")
+status=0
+timeout 10 "$client" --hold 500 1216 606 "file://$xfs/src/keep.txt" >"$tmp/client-trash-reject.log" 2>&1 || status=$?
+[[ $status -eq 1 ]] || fail "cross-filesystem trash: client exit $status"
+after "$mark" '^drop prefer=none$' || fail "cross-filesystem trash: not rejected"
+quiet_after "$mark" '^(drop target uri=trash:|trash uri=|drop copy |drop move )'
+[[ -f $xfs/src/keep.txt && ! -e $tmp/desktop/keep.txt ]] || fail "cross-filesystem trash: source changed"
+echo "smoke: trash drop ok"
+
 # Menu: a right press opens the context menu as an xdg_popup. Grid: paste_grid, nothing selected,
 # the desktop has keyboard focus. A menu at (x0, y0) has row i centred at y0 + 15 + 28*i; clicks
 # go to x0 + 60, pixel checks to x0 + 150 (right of the text). Every pasted, trashed and opened

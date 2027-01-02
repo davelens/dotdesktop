@@ -84,8 +84,8 @@ pub struct Dnd {
     offered: Vec<WlDataDevice>,
     /// The URIs of another client's drag offer, read at its enter: (enter serial, URIs).
     peek: Option<(u32, Vec<String>)>,
-    /// The preferred action last set on the current drag offer.
-    preferred: Option<DndAction>,
+    /// Allowed and preferred actions last set on the current drag offer.
+    preferred: Option<(DndAction, DndAction)>,
     /// The last drag position over the desktop, for a new preference when the peek arrives.
     hover: Option<(i32, i32)>,
     loop_handle: LoopHandle<'static, State>,
@@ -372,6 +372,8 @@ impl DataDeviceHandler for State {
             offer.destroy();
             return;
         }
+        // Decide before the asynchronous read: a later layout change must not trash a file.
+        let trash = self.trash_at(pos).is_some();
         let pipe = match offer.receive(dropped.mime.into()) {
             Ok(pipe) => pipe,
             Err(e) => {
@@ -385,13 +387,22 @@ impl DataDeviceHandler for State {
         let read = self.dnd().read_all(pipe, "dnd", move |state, bytes| {
             if let Some(bytes) = bytes {
                 let mime = dropped.mime;
-                match state.dnd().core.received(dropped, &bytes) {
+                let finished = match state.dnd().core.received(dropped, &bytes) {
+                    Some(DndEvent::Drop {
+                        transfer, action, ..
+                    }) if trash => state.trash_drop(&transfer.uris, action),
                     Some(event) => {
                         state.dnd_event(event, &qh);
-                        reader.finish();
-                        println!("dnd finished");
+                        true
                     }
-                    None => eprintln!("dnd error undecodable mime={mime}"),
+                    None => {
+                        eprintln!("dnd error undecodable mime={mime}");
+                        false
+                    }
+                };
+                if finished {
+                    reader.finish();
+                    println!("dnd finished");
                 }
             }
             reader.destroy();
@@ -426,37 +437,50 @@ impl State {
         });
     }
 
-    /// Prefers move when every source is on the filesystem of the drop's folder (a rename), else
-    /// copy: another drive, a network location, a URI that is not a local file, or sources not
-    /// known yet. Shift and Ctrl still choose for the user. `target` is the folder icon under the
-    /// pointer, or `None` for the desktop folder.
-    pub fn drop_prefer(&mut self, pos: (i32, i32), target: Option<usize>) {
+    /// Trash accepts only moves. Return whether the target can be highlighted.
+    pub fn drop_prefer(&mut self, pos: (i32, i32), target: Option<usize>) -> bool {
         let Some(dnd) = self.dnd.as_mut() else {
-            return;
+            return false;
         };
         dnd.hover = Some(pos);
         let dnd = self.dnd.as_ref().expect("checked above");
         let Some(offer) = dnd.devices.iter().find_map(|d| drag_offer(d.inner())) else {
-            return;
+            return false;
         };
         let sources: &[String] = match (&dnd.source, &dnd.peek) {
             (Some(_), _) => self.dragged(),
             (None, Some((serial, uris))) if *serial == offer.serial => uris,
             _ => &[],
         };
-        let dest = target.map_or(self.desktop.as_path(), |i| {
-            &self.icons[i].entry.file().expect("folder target").path
-        });
-        let preferred = match dnd.arranging || fileops::same_filesystem(sources, dest) {
-            true => DndAction::Move,
-            false => DndAction::Copy,
+        let entry = target.map(|i| &self.icons[i].entry);
+        let (allowed, preferred, highlight) = if matches!(entry, Some(icon::Item::Trash)) {
+            let valid = self.can_trash(sources);
+            let action = if self.trash.is_some()
+                && offer.source_actions.contains(DndAction::Move)
+                && (sources.is_empty() || valid)
+            {
+                DndAction::Move
+            } else {
+                DndAction::empty()
+            };
+            (action, action, valid && !action.is_empty())
+        } else {
+            let dest = entry
+                .and_then(icon::Item::file)
+                .map_or(self.desktop.as_path(), |e| &e.path);
+            let preferred = if dnd.arranging || fileops::same_filesystem(sources, dest) {
+                DndAction::Move
+            } else {
+                DndAction::Copy
+            };
+            (DndAction::Copy | DndAction::Move, preferred, true)
         };
-        if dnd.preferred == Some(preferred) {
-            return;
+        if dnd.preferred != Some((allowed, preferred)) {
+            offer.set_actions(allowed, preferred);
+            println!("drop prefer={}", actions(preferred));
+            self.dnd().preferred = Some((allowed, preferred));
         }
-        offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
-        println!("drop prefer={}", actions(preferred));
-        self.dnd().preferred = Some(preferred);
+        highlight
     }
 }
 

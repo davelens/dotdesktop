@@ -1,7 +1,6 @@
 //! The desktop handler for drops on the desktop (RUST.md "Layers"): dropped `file://` entries are
-//! copied (or moved) into the folder icon under the drop, else into the desktop folder, where they
-//! take the free cells from the one under the drop. The folder under an accepted drag is
-//! highlighted. An own drag dropped on the desktop moves the dragged icons to the free cells from
+//! moved to Trash, copied or moved into a folder, or placed on the desktop. The target under an
+//! accepted drag is highlighted. An own drag on the desktop moves icons to free cells from
 //! the one under the drop; a dragged folder is no drop target for its own drag. Pasted entries
 //! (Ctrl+V) go into the desktop folder and take the first free cells; a pasted image becomes a new
 //! file there. Delete moves the selected
@@ -33,13 +32,39 @@ impl State {
         })
     }
 
-    /// Highlights the folder icon under `pos` as the drop target; `None` removes the highlight.
+    pub fn trash_at(&self, pos: (i32, i32)) -> Option<usize> {
+        let cell = self.grid().cell_at(pos);
+        self.icons
+            .iter()
+            .position(|icon| icon.cell == cell && icon.entry == crate::icon::Item::Trash)
+    }
+
+    /// The home trash uses rename, so files on another filesystem cannot be trashed.
+    pub fn can_trash(&self, uris: &[String]) -> bool {
+        let Some(trash) = &self.trash else {
+            return false;
+        };
+        let files = trash.join("files");
+        let Some(dir) = files.ancestors().find(|p| p.is_dir()) else {
+            return false;
+        };
+        fileops::same_filesystem(uris, dir)
+            && uris.iter().all(|uri| {
+                fileops::file_path(uri)
+                    .is_some_and(|p| !p.starts_with(trash) && !trash.starts_with(&p))
+            })
+    }
+
+    /// Highlights an accepted folder or Trash target. Leave clears the highlight.
     pub fn drop_hover(&mut self, pos: Option<(i32, i32)>, qh: &QueueHandle<State>) {
-        let target = pos
-            .filter(|_| !self.arranging())
-            .and_then(|p| self.drop_folder(p, self.dragged()));
-        if let Some(pos) = pos {
-            self.drop_prefer(pos, target);
+        let mut target = pos.filter(|_| !self.arranging()).and_then(|p| {
+            self.trash_at(p)
+                .or_else(|| self.drop_folder(p, self.dragged()))
+        });
+        if let Some(pos) = pos
+            && !self.drop_prefer(pos, target)
+        {
+            target = None;
         }
         let mut changed = false;
         for (i, icon) in self.icons.iter_mut().enumerate() {
@@ -185,28 +210,56 @@ impl State {
 
     /// Moves the selected entries to the home trash; the watch removes their icons.
     pub fn trash_selected(&mut self) {
-        let selected: Vec<_> = (self.icons.iter())
+        let paths = self
+            .icons
+            .iter()
             .filter(|icon| icon.selected())
-            .filter_map(|icon| Some((icon.entry.file()?.path.clone(), icon.uri.clone(), icon.cell)))
+            .filter_map(|icon| Some((icon.entry.file()?.path.clone(), Some(icon.cell))))
             .collect();
-        if selected.is_empty() {
-            return println!("trash skip selected=0");
+        self.trash_paths(paths);
+    }
+
+    pub fn trash_drop(&mut self, uris: &[String], action: DndAction) -> bool {
+        if action != DndAction::Move || !self.can_trash(uris) {
+            eprintln!("warning: trash drop requires movable local files");
+            return false;
+        }
+        self.trash_paths(
+            uris.iter()
+                .filter_map(|uri| fileops::file_path(uri))
+                .map(|path| {
+                    let cell = self.cell_of(&path);
+                    (path, cell)
+                })
+                .collect(),
+        )
+    }
+
+    fn trash_paths(&mut self, paths: Vec<(PathBuf, Option<positions::Cell>)>) -> bool {
+        if paths.is_empty() {
+            println!("trash skip selected=0");
+            return false;
         }
         let Some(trash) = &self.trash else {
-            return eprintln!("warning: trash: no home trash");
+            eprintln!("warning: trash: no home trash");
+            return false;
         };
-        println!("trash uris={}", selected.len());
+        let count = paths.len();
+        println!("trash uris={count}");
         let mut trashed = Vec::new();
-        for (path, uri, cell) in selected {
+        for (path, cell) in paths {
+            let uri = fileops::file_uri(&path);
             match fileops::trash(&path, trash) {
                 Ok(to) => {
                     println!("trash uri={uri} to={}", fileops::file_uri(&to));
-                    trashed.push((to, path, Some(cell)));
+                    trashed.push((to, path, cell));
                 }
                 Err(e) => eprintln!("warning: trash {uri}: {e}"),
             }
         }
+        let complete = trashed.len() == count;
         self.history.record(Op::Restore(trashed));
+        complete
     }
 }
 

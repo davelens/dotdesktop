@@ -16,7 +16,7 @@ Each user action is one step (a drop of three files is one step). A step holds t
 | Files moved by a drop or a cut paste, also into a folder icon (`drop_files`, `paste_files`) | Moved back to where they were, to their old desktop cell (`Op::Move`, `fileops::move_to`) | Moved again |
 | Rename (`rename_key`) | The old name, in the same cell | The new name |
 | Files copied by a drop or a paste; New Folder, New Text File, a pasted image | Moved to the home trash (`Op::Trash`) | Restored from the trash (`fileops::restore`) |
-| Delete / Move to Trash (`trash_selected`) | Restored to their old names and cells; the `.trashinfo` is removed (`Op::Restore`) | Moved to the trash again |
+| Delete / Move to Trash / drop on Trash (`trash_paths`) | Restored to their old names and cells; the `.trashinfo` is removed (`Op::Restore`) | Moved to the trash again |
 
 Undo of a copy uses the trash, not a delete, so edits made to a copy are not lost; a redo restores that same file.
 

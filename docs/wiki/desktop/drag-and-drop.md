@@ -10,7 +10,8 @@ Files move between the desktop and file managers through `wl_data_device` with `
 
 - A drag that includes [My computer or Trash](icon-grid.md#system-icons) only rearranges icons. It uses `application/x-dotdesktop-icons` with no data transfer. The desktop uses its own selection from drag start, even over folder icons. Other apps receive no file URIs.
 - Accepted file format: `text/uri-list` (`fileops::Registry::default`).
-- Target: the folder icon whose cell is under the pointer (highlighted during the drag, `drop target uri=…`), else the desktop folder. A drop of the desktop's own icons on the empty desktop moves only the icons (`drop own`, `move_icons`), no file operation: the pressed icon (`State::drag_anchor`) goes to the cell under the pointer and the others keep their offsets to it, so a dragged row or column keeps its shape (`positions::move_cells`). When one would leave the grid, nothing moves (`move skip reason=overflow uris=<n>`). One whose cell is held by another icon takes the first free cell from there.
+- [Trash](icon-grid.md#trash-contents) highlights when the source offers a move and all files or folders are local and on the home trash filesystem. A drop uses the same home trash and [undo](undo.md) step as Delete. The desktop checks the target before reading the drop and checks the actual URIs again before moving anything. A rejected Trash drop does not copy files to the desktop.
+- Other targets: the folder icon whose cell is under the pointer (highlighted during the drag, `drop target uri=…`), else the desktop folder. A drop of the desktop's own icons on the empty desktop moves only the icons (`drop own`, `move_icons`), no file operation: the pressed icon (`State::drag_anchor`) goes to the cell under the pointer and the others keep their offsets to it, so a dragged row or column keeps its shape (`positions::move_cells`). When one would leave the grid, nothing moves (`move skip reason=overflow uris=<n>`). One whose cell is held by another icon takes the first free cell from there.
 - The file operation runs before `wl_data_offer.finish`: `fileops::copy_into`, or `move_into` when the negotiated action contains move; never over an existing name. Log: `drop copy|move uri=<src> to=<target>`. New icons take the free cells from the cell under the drop.
 
 ## Move or copy (preferred action)
@@ -18,7 +19,7 @@ Files move between the desktop and file managers through `wl_data_device` with `
 `State::drop_prefer` sets the preferred action on the offer at each hover: **move** when every source is a local file on the filesystem of the target folder (`fileops::same_filesystem`, a rename), else **copy** (another drive, a network mount, a non-`file` URI, or sources not known yet). It logs `drop prefer=move|copy` on a change.
 
 - Own drags know their URIs (`State::dragged`). For another client's drag, `drop_peek` reads `text/uri-list` at `enter` (`Dnd::peek`, keyed by the enter serial); until it arrives the preference is copy.
-- The compositor applies modifiers: Shift = move, Ctrl = copy.
+- The compositor applies modifiers: Shift = move, Ctrl = copy. Trash offers only move, never copy.
 - Cut/Paste through the clipboard is explicit: a cut paste always moves (across drives: copy, then delete).
 
 ## Drags out of the desktop
