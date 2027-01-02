@@ -1983,7 +1983,7 @@ desk_pid=
 
 # Restart: d.txt comes while no desktop runs; saved names get their cells, d.txt the first free.
 touch "$tmp/desktop/d.txt" "$trash/files/.startup"
-env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" "$bin" --path "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
+env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME HOME="$tmp/home" XDG_DATA_DIRS="$share" XDG_CONFIG_DIRS="$tmp/xdg" WAYLAND_DEBUG=client "$bin" --path "$tmp/desktop" >"$tmp/run2.log" 2>&1 &
 desk_pid=$!
 wait_for "$tmp/run2.log" '^configured ' || fail "restart: no configure"
 before_configured "$tmp/run2.log" "positions path=$pos_file loaded=9" "positions saved=10"
@@ -2017,6 +2017,16 @@ actual=$(grep -E '^(icon |icons=)' "$tmp/run2.log" || true)
 expect_positions "0 0 $first" "0 1 Folder" "0 2 d.txt" "0 3 $fourth" "0 4 $long_name" "0 5 one.txt" \
   "4 1 three.txt" "6 4 dir" "10 1 /computer" "10 2 /trash"
 pixels 64 386 3584e4 64 606 26a269 64 276 26a269 448 166 26a269 640 386 000000
+
+# The compositor gives the pointer back after a drag. Check the actual cursor request.
+band_start cursor 200 64 276 84 276 360 180
+band_wait cursor
+wait_for "$tmp/run2.log" '^dnd source finished$' || fail "cursor: drag did not finish"
+mark=$(wc -l <"$tmp/run2.log")
+timeout 5 "$client" --keys click:450:330 >"$tmp/client-cursor.log" 2>&1 || fail "cursor: click"
+tail -n +$((mark + 1)) "$tmp/run2.log" | grep -E '\.set_shape\([0-9]+, 1\)|\.set_cursor\([0-9]+, wl_surface' >/dev/null ||
+  fail "cursor: no default cursor on re-entry after drag"
+echo "smoke: cursor reset ok"
 sed -n 's/^\(icon\|icons=\|positions\)/smoke: run: &/p' "$tmp/run2.log"
 kill -TERM "$desk_pid"
 status=0

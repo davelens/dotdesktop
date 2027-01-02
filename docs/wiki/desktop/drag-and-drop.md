@@ -28,6 +28,10 @@ Files move between the desktop and file managers through `wl_data_device` with `
 - The target chooses the action. **Nautilus** (51.2) picks move only for files in its own cache on the same filesystem (`nautilus_dnd_get_preferred_action`), so a drag from the desktop copies unless the user holds Shift; it has no setting for this. A source cannot express a preference: `wl_data_source.set_actions` is sent once, before the target is known.
 - Nautilus asks for `text/uri-list` several times while hovering and closes some pipes early; a `dnd source error Broken pipe` line from that is harmless.
 
+## Pointer cursor
+
+When the pointer enters any desktop surface after a drag or a change of focus, `State::pointer_frame` requests the default arrow before menu handling. SCTK uses the compositor's cursor shape protocol when available and a themed cursor surface otherwise.
+
 ## Edge cases
 
 - A folder dropped into itself is refused: `cannot copy a folder into itself` / `cannot move a folder into itself`.

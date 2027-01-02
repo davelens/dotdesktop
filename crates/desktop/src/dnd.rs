@@ -48,7 +48,10 @@ use smithay_client_toolkit::{
     seat::{
         Capability, SeatHandler, SeatState,
         keyboard::KeyboardData,
-        pointer::{PointerData, PointerEvent, PointerEventKind, PointerHandler},
+        pointer::{
+            CursorIcon, PointerData, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec,
+            ThemedPointer,
+        },
     },
     shell::WaylandSurface,
 };
@@ -62,7 +65,7 @@ pub struct Dnd {
     manager: DataDeviceManagerState,
     seat_state: SeatState,
     devices: Vec<DataDevice>,
-    pointers: Vec<WlPointer>,
+    pointers: Vec<ThemedPointer>,
     keyboards: Vec<WlKeyboard>,
     core: Core,
     /// The outgoing drag, its data and its drag icon surface; dropping the `DragSource` destroys
@@ -708,9 +711,15 @@ impl SeatHandler for State {
         seat: WlSeat,
         capability: Capability,
     ) {
-        let dnd = self.dnd();
+        let dnd = self.dnd.as_mut().expect("seat is bound");
         match capability {
-            Capability::Pointer => match dnd.seat_state.get_pointer(qh, &seat) {
+            Capability::Pointer => match dnd.seat_state.get_pointer_with_theme::<_, ()>(
+                qh,
+                &seat,
+                self.shm.wl_shm(),
+                self.compositor_state.create_surface(qh),
+                ThemeSpec::default(),
+            ) {
                 Ok(pointer) => dnd.pointers.push(pointer),
                 Err(e) => eprintln!("dnd error {e}"),
             },
@@ -755,16 +764,8 @@ pub fn pointer_seat(pointer: &WlPointer) -> Option<&WlSeat> {
 
 impl Dnd {
     fn release_pointers(&mut self, seat: &WlSeat) {
-        self.pointers.retain(|pointer| {
-            if pointer_seat(pointer) != Some(seat) {
-                return true;
-            }
-            // `release` exists since wl_pointer version 3.
-            if pointer.version() >= 3 {
-                pointer.release();
-            }
-            false
-        });
+        self.pointers
+            .retain(|pointer| pointer_seat(pointer.pointer()) != Some(seat));
     }
 
     fn release_keyboards(&mut self, seat: &WlSeat) {
@@ -811,12 +812,19 @@ pub fn is_double_click<K: PartialEq>(last: Option<(K, u32)>, key: &K, time: u32)
 impl PointerHandler for State {
     fn pointer_frame(
         &mut self,
-        _: &Connection,
+        conn: &Connection,
         qh: &QueueHandle<Self>,
         pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
+            // A drag or another client may have left its cursor on the seat.
+            if let PointerEventKind::Enter { .. } = event.kind
+                && let Some(themed) = self.dnd().pointers.iter().find(|p| p.pointer() == pointer)
+                && let Err(e) = themed.set_cursor(conn, CursorIcon::Default)
+            {
+                eprintln!("warning: default cursor: {e}");
+            }
             if self.menu_pointer(pointer, event, qh) {
                 continue;
             }

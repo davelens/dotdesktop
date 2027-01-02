@@ -13,6 +13,7 @@ End-to-end checks of the real binary in a private headless Sway, with test clien
 - Test clients: `crates/desktop/examples/dnd_client.rs` (send, receive, band), `clip_client.rs`, `fm1_service.rs` (private D-Bus).
 - Each block ends with `smoke: <name> ok`; the run ends with `smoke: ok`. RSS: `smoke: rss_kb=` and `smoke: niri rss_kb=`.
 - The default-folder probes hide each system icon separately. The private file manager checks both shortcut URIs. The Trash drop checks the hover highlight, group undo and redo, and a drop from another app. The system icons block checks the centered Empty Trash dialog, selects No, verifies the file remains, then tests both Yes and Enter in the temporary home. The smoke test checks the full and empty trash pixels, external changes and a full trash at restart. Both shortcuts move separately and together. Undo, redo and restart check their positions.
+- The restart run uses `WAYLAND_DEBUG=client` to check that the desktop requests the default cursor when the pointer returns after a drag.
 - Late blocks, in order: outputs (shrink, grow, loss, none, back), output choice (`--output HEADLESS-4`), nested niri (`NIRI_BIN`, skips without niri), then a fifth desktop for scale (`output * scale 1.5`) and connection loss (kills the Sway; last block).
 
 ## Helpers
